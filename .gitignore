@@ -1,0 +1,11 @@
+__pycache__/
+review-output*/
+review.json
+fieldlevel-reel.txt
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+.env*
+.reel-*/

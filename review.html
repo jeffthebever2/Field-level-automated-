@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:">
+<title>Volleyball reel review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f4;color:#182528;font:16px/1.5 system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:24px}h1{line-height:1.08;margin:0}p{max-width:64ch}.layout{display:grid;grid-template-columns:1.1fr 1fr;gap:28px;align-items:start}video{width:100%;background:#172824;display:block;max-height:55vh}section{min-width:0}label{display:block}.row{display:flex;flex-wrap:wrap;align-items:end;gap:8px}.clip{border-top:1px solid #adb8b4;padding:12px 0}button,input,select{font:inherit}button{cursor:pointer;background:white;color:#18312e;border:1px solid #6d8178;border-radius:5px;padding:6px 10px}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #145bb1;outline-offset:2px}#save{background:#135243;color:white}input[type=number]{width:85px}input[type=text]{max-width:100%;width:100%}.num{font-variant-numeric:tabular-nums}.clip legend{font-weight:700}fieldset{margin:0;min-width:0;border:0;padding-inline:0}.sticky{position:sticky;top:14px}.clip input[type=checkbox]{width:18px;height:18px;vertical-align:middle}#file{max-width:100%}@media(max-width:720px){.layout{display:block}main{padding:14px}.sticky{position:static}}
+</style>
+<main>
+<h1>Volleyball reel review</h1>
+<p>These are motion suggestions, not identified plays. Confirm it’s you, keep the full play in frame, and put your strongest clips first.</p>
+<div class="layout">
+<section class="sticky" aria-label="Video preview">
+<label for="file">Choose the original video</label>
+<input id="file" type="file" accept="video/*">
+<p id="filename"></p>
+<video id="video" controls playsinline preload="metadata"></video>
+<p><button id="add" type="button">Add clip at playhead</button>
+<button id="loadButton" type="button">Open saved review</button>
+<input id="load" type="file" accept=".json,application/json" hidden></p>
+<p id="status" role="status" aria-live="polite"></p>
+</section>
+<section aria-label="Clip list">
+<h2>Clip list</h2>
+<p id="total" class="num" aria-live="polite"></p>
+<button id="save" type="button">Download review JSON</button>
+<div id="list"></div>
+</section>
+</div>
+</main>
+<script id="manifest" type="application/json">__EMBED_MANIFEST__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const source=JSON.parse($("manifest").textContent).source;
+let clips=JSON.parse($("manifest").textContent).clips;
+const labels=["Kill","Block","Set / Assist","Serve","Dig","Other"];
+const video=$("video"),status=$("status"),list=$("list");
+let url=null,stopAt=null;
+$("filename").textContent=source.name;
+const stamp=s=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
+const report=s=>{status.textContent=s};
+$("file").addEventListener("change",e=>{
+ const f=e.target.files[0]; if(!f)return;
+ if(f.name!==source.name||f.size!==source.bytes){e.target.value="";report("Choose the exact source file listed above.");return}
+ if(url)URL.revokeObjectURL(url); url=URL.createObjectURL(f); video.src=url; stopAt=null;
+ report("Original selected. Use Preview on a clip to check its timing.");
+});
+video.addEventListener("error",()=>report("Your browser could not play this format. Convert the original to MP4, then run detect again on that file."));
+video.addEventListener("timeupdate",()=>{if(stopAt!==null&&video.currentTime>=stopAt){video.pause();stopAt=null}});
+const valid=c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end<=source.duration+.005&&c.end-c.start>=1&&c.end-c.start<=45;
+function summary(){
+ const chosen=clips.filter(c=>c.approved);
+ const dur=chosen.reduce((n,c)=>n+(valid(c)?c.end-c.start:0),0);
+ $("total").textContent=chosen.length+" approved · "+dur.toFixed(1)+" / 175 seconds";
+}
+function el(tag,txt){const e=document.createElement(tag);if(txt)e.textContent=txt;return e}
+function button(txt,fn){const b=el("button",txt);b.type="button";b.addEventListener("click",fn);return b}
+function field(parent,text,input){const l=el("label",text+" ");l.append(input);parent.append(l)}
+function render(focusIndex){list.replaceChildren();summary();
+ if(!clips.length)list.append(el("p","No strong motion peaks. Play the video and add your own clips."));
+ clips.forEach((c,i)=>{
+  const box=el("fieldset");box.className="clip";const legend=el("legend","Clip "+(i+1)+" · "+stamp(c.start));box.append(legend);
+  const check=el("input");check.type="checkbox";check.checked=c.approved;check.onchange=()=>{c.approved=check.checked;summary()};field(box,"Include in reel",check);
+  const row=el("div");row.className="row";box.append(row);
+  for(const [key,title] of [["start","Start (s)"],["end","End (s)"]]){
+   const input=el("input");input.type="number";input.min=0;input.max=source.duration;input.step=".01";input.value=c[key];
+   input.oninput=()=>{c[key]=input.valueAsNumber;if(Number.isFinite(c.start))legend.textContent="Clip "+(i+1)+" · "+stamp(c.start);summary()};
+   field(row,title,input);
+  }
+  const select=el("select");labels.forEach(v=>{const o=el("option",v);o.value=v;select.append(o)});select.value=c.label;select.onchange=()=>c.label=select.value;field(row,"Play type",select);
+  const note=el("input");note.type="text";note.maxLength=240;note.value=c.note;note.oninput=()=>c.note=note.value;field(box,"Note (optional)",note);
+  const controls=el("div");controls.className="row";box.append(controls);
+  controls.append(button("Preview",()=>{
+    if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
+    if(!valid(c)){report("Set a valid clip of 1–45 seconds first.");return}
+    stopAt=c.end;video.currentTime=c.start;video.play().catch(()=>report("Press Play on the video to preview."));
+  }));
+  for(const [delta,label] of [[-1,"Move up"],[1,"Move down"]]){
+   const b=button(label,()=>{[clips[i],clips[i+delta]]=[clips[i+delta],clips[i]];render(i+delta)});
+   b.disabled=i+delta<0||i+delta>=clips.length;controls.append(b);
+  }
+  controls.append(button("Remove",()=>{clips.splice(i,1);render(Math.min(i,clips.length-1));if(!clips.length)$("add").focus()}));
+  list.append(box); if(i===focusIndex)check.focus();
+ });
+}
+$("add").onclick=()=>{
+ if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
+ const start=Math.max(0,video.currentTime-7),end=Math.min(source.duration,Math.max(start+1,video.currentTime+5));
+ if(end-start<1){report("The source is too short to add this clip.");return}
+ clips.push({start:Math.round(start*100)/100,end:Math.floor(end*100)/100,label:"Other",note:"",approved:false});
+ render(clips.length-1);
+};
+$("loadButton").onclick=()=>$("load").click();
+$("load").onchange=async e=>{
+ try{
+  const f=e.target.files[0];if(!f)return;
+  const data=JSON.parse(await f.text());
+  if(data.version!==1||data.source.name!==source.name||data.source.bytes!==source.bytes||data.source.duration!==source.duration||
+     !Array.isArray(data.clips)||data.clips.length>500||
+     data.clips.some(c=>!valid(c)||!labels.includes(c.label)||typeof c.note!=="string"||typeof c.approved!=="boolean"))throw Error();
+  clips=data.clips;render();report("Saved review restored.");
+ }catch{report("This is not a valid saved review for this video.");}finally{e.target.value=""}
+};
+$("save").onclick=()=>{
+ if(clips.some(c=>!valid(c))){report("Fix or remove clip ranges outside the video or shorter than 1 or longer than 45 seconds.");return}
+ const sorted=clips.filter(c=>c.approved).sort((a,b)=>a.start-b.start);
+ if(sorted.some((c,i)=>i&&c.start<sorted[i-1].end-.01)){report("Approved ranges overlap. Trim one before exporting.");return}
+ if(sorted.reduce((n,c)=>n+c.end-c.start,0)>175){report("Reduce the approved reel to 175 seconds or less.");return}
+ const blob=new Blob([JSON.stringify({version:1,source,clips},null,2)],{type:"application/json"});
+ const link=el("a");link.href=URL.createObjectURL(blob);link.download="review.json";document.body.append(link);link.click();
+ setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove()},500);
+ report("Review downloaded. Run export to build an MP4 from approved clips only.");
+};
+render();
+</script>
+</html>
