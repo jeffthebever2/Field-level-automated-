@@ -21,7 +21,9 @@ python3 reel.py detect "match.mp4" --out review-output
    stays on your machine. Preview suggestions, edit start/end seconds or use **Set start here** and **Set end here** at the playhead, label plays
    (e.g. Block, Kill, Set / Assist), approve only the plays that show you clearly,
    and use **Move up** to lead with your best play. Add any missed play at the
-   playhead. Download a review JSON before closing; **Open saved review** restores it.
+   playhead. Use **Save draft** to keep unfinished edits, and **Open saved review** to resume.
+   Use **Download export plan** when at least one clip is approved. Unchecked clips
+   are not included in the export plan.
 2. Export the approved reel:
 
 ```sh
@@ -82,7 +84,9 @@ python3 reel.py benchmark "match.mp4" --labels "rallies.csv"
 
 It reports the best single suggestion's time coverage for each labeled rally,
 how many cover at least 80% of a reference, and how many suggestions don't match
-the labeled set. Unmatched is **not** necessarily wrong if you didn't label
+the labeled set. It also reports review duration, time outside the labeled rallies,
+and suggestions bundling multiple labeled rallies. Unmatched or outside time is
+**not** necessarily wrong if you didn't label
 every rally. This measures time coverage, not player identification or highlight quality.
 
 Run `node test_review.cjs` for a scripted review-handler test (Node 18+). This test uses a simulated DOM, not a browser.

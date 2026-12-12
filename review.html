@@ -24,7 +24,7 @@
 <section aria-label="Clip list">
 <h2>Clip list</h2>
 <p id="total" class="num" aria-live="polite"></p>
-<button id="save" type="button">Download review JSON</button>
+<div class="row"><button id="draft" type="button">Save draft</button><button id="save" type="button">Download export plan</button></div>
 <div id="list"></div>
 </section>
 </div>
@@ -39,7 +39,7 @@ const labels=["Kill","Block","Set / Assist","Serve","Dig","Other"];
 const video=$("video"),status=$("status"),list=$("list");
 let url=null,stopAt=null;
 $("filename").textContent=source.name;
-const stamp=s=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
+const stamp=s=>Number.isFinite(s)?Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0"):"unset";
 const report=s=>{status.textContent=s};
 $("file").addEventListener("change",e=>{
  const f=e.target.files[0]; if(!f)return;
@@ -66,8 +66,8 @@ function render(focusIndex){list.replaceChildren();summary();
   const row=el("div");row.className="row";box.append(row);
   const times={};
   for(const [key,title] of [["start","Start (s)"],["end","End (s)"]]){
-   const input=el("input");input.type="number";input.min=0;input.max=source.duration;input.step=".01";input.value=c[key];times[key]=input;
-   input.oninput=()=>{c[key]=input.valueAsNumber;if(Number.isFinite(c.start))legend.textContent="Clip "+(i+1)+" · "+stamp(c.start);summary()};
+   const input=el("input");input.type="number";input.min=0;input.max=source.duration;input.step=".01";input.value=c[key]??"";times[key]=input;
+   input.oninput=()=>{c[key]=Number.isFinite(input.valueAsNumber)?input.valueAsNumber:null;legend.textContent="Clip "+(i+1)+" · "+stamp(c.start);summary()};
    field(row,title,input);
   }
   const select=el("select");labels.forEach(v=>{const o=el("option",v);o.value=v;select.append(o)});select.value=c.label;select.onchange=()=>c.label=select.value;field(row,"Play type",select);
@@ -110,19 +110,29 @@ $("load").onchange=async e=>{
   const data=JSON.parse(await f.text());
   if(data.version!==1||data.source.name!==source.name||data.source.bytes!==source.bytes||data.source.duration!==source.duration||
      !Array.isArray(data.clips)||data.clips.length>500||
-     data.clips.some(c=>!valid(c)||!labels.includes(c.label)||typeof c.note!=="string"||typeof c.approved!=="boolean"))throw Error();
+     data.clips.some(c=>!c||!([c.start,c.end].every(t=>t===null||Number.isFinite(t)))||!labels.includes(c.label)||typeof c.note!=="string"||c.note.length>240||typeof c.approved!=="boolean"))throw Error();
   clips=data.clips;render();report("Saved review restored.");
  }catch{report("This is not a valid saved review for this video.");}finally{e.target.value=""}
 };
+function download(name,items){
+ const blob=new Blob([JSON.stringify({version:1,source,clips:items},null,2)],{type:"application/json"});
+ const link=el("a");link.href=URL.createObjectURL(blob);link.download=name;document.body.append(link);link.click();
+ setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove()},500);
+}
+$("draft").onclick=()=>{
+ download("review-draft.json",clips);
+ report("Draft saved. Open it later with Open saved review.");
+};
 $("save").onclick=()=>{
- if(clips.some(c=>!valid(c))){report("Fix or remove clip ranges outside the video or shorter than 1 or longer than 45 seconds.");return}
- const sorted=clips.filter(c=>c.approved).sort((a,b)=>a.start-b.start);
+ const chosen=clips.filter(c=>c.approved);
+ if(!chosen.length){report("Include at least one clip to download an export plan, or save a draft.");return}
+ const invalid=clips.findIndex(c=>c.approved&&!valid(c));
+ if(invalid>=0){report("Fix the range for clip "+(invalid+1)+" before exporting.");return}
+ const sorted=[...chosen].sort((a,b)=>a.start-b.start);
  if(sorted.some((c,i)=>i&&c.start<sorted[i-1].end-.01)){report("Approved ranges overlap. Trim one before exporting.");return}
  if(sorted.reduce((n,c)=>n+c.end-c.start,0)>175){report("Reduce the approved reel to 175 seconds or less.");return}
- const blob=new Blob([JSON.stringify({version:1,source,clips},null,2)],{type:"application/json"});
- const link=el("a");link.href=URL.createObjectURL(blob);link.download="review.json";document.body.append(link);link.click();
- setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove()},500);
- report("Review downloaded. Run export to build an MP4 from approved clips only.");
+ download("review.json",chosen);
+ report("Export plan downloaded. Run export to build your MP4.");
 };
 render();
 </script>

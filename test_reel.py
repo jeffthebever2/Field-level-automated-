@@ -37,6 +37,13 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(out["suggestions_without_labeled_match"],1)
         self.assertEqual([r["coverage"] for r in out["rallies"]],[1,.2])
 
+    def test_benchmark_counts_bundled_rallies_and_outside_time(self):
+        out=reel.compare_ranges([dict(start=0,end=30)],[(3,7),(13,17),(23,27)])
+        self.assertEqual(out["references_with_80_percent_coverage"],3)
+        self.assertEqual(out["seconds_outside_labeled_rallies"],18)
+        self.assertEqual(out["suggestions_covering_multiple_labeled_rallies"],1)
+        self.assertEqual(out["review_seconds"],30)
+
     def test_rejects_no_approvals_wrong_source_overlap_and_over_budget(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"fake.mp4"

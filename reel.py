@@ -129,7 +129,17 @@ def compare_ranges(candidates,refs):
                 accepted.add(i)
         results.append(dict(start=a,end=b,coverage=round(max(fractions,default=0),3),
                             covered_at_80_percent=max(fractions,default=0)>=.8))
+    review_seconds=sum(c["end"]-c["start"] for c in candidates)
+    extras=0
+    bundled=0
+    for c in candidates:
+        overlaps=[max(0,min(b,c["end"])-max(a,c["start"])) for a,b in refs]
+        extras+=max(0,c["end"]-c["start"]-sum(overlaps))
+        bundled+=sum(t/(b-a)>=.8 for t,(a,b) in zip(overlaps,refs))>1
     return {"suggested":len(candidates),"references":len(refs),
+            "review_seconds":round(review_seconds,2),
+            "seconds_outside_labeled_rallies":round(extras,2),
+            "suggestions_covering_multiple_labeled_rallies":bundled,
             "references_with_80_percent_coverage":sum(r["covered_at_80_percent"] for r in results),
             "suggestions_without_labeled_match":len(candidates)-len(accepted),"rallies":results}
 
