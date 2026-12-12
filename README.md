@@ -1,0 +1,63 @@
+# FieldLevel Automated · volleyball reel builder
+
+A local-first tool that suggests clips from an owned or coach-authorized full match,
+lets you confirm your own plays, then cuts a recruiting reel. No accounts, uploads,
+API keys, or paid AI required. No video is included in this repository.
+
+## Start here
+
+Install Python 3.10+ and FFmpeg with ffprobe and libx264; both executables must be on
+your PATH. Use a fixed-camera sideline or endline MP4 if available. Use your original
+recording or [download your own upload from YouTube Studio](https://support.google.com/youtube/answer/56100).
+A YouTube URL alone is not a video input. For footage on someone else's channel, ask
+for a copy and permission to use it. If the camera moves a lot, expect to add clips
+manually. An approximate court crop excludes much of the crowd; adjust it if needed.
+
+```sh
+python3 reel.py detect "match.mp4" --out review-output
+```
+
+1. Open `review-output/review.html` in a browser and pick the same original MP4. It
+   stays on your machine. Preview suggestions, edit start/end seconds, label plays
+   (e.g. Block, Kill, Set / Assist), approve only the plays that show you clearly,
+   and use **Move up** to lead with your best play. Add any missed play at the
+   playhead. Download a review JSON before closing; **Open saved review** restores it.
+2. Export the approved reel:
+
+```sh
+python3 reel.py export "match.mp4" --review "review.json" --out "recruiting-reel.mp4"
+```
+
+3. In [FieldLevel](https://www.fieldlevel.com/), open your profile, choose **Add Video**,
+   select the exported MP4 and categorize it as **Highlights**. The adjacent TXT lists
+   play labels and source timestamps. Review the MP4 before posting. See
+   [FieldLevel's upload instructions](https://support.fieldlevel.com/en/articles/811785-adding-video-to-an-athlete-s-profile).
+
+## How suggestions work
+
+Frames are sampled at 4 fps and scored by local motion in the court crop. Peaks seed
+candidate windows with lead-in and follow-through; neighboring windows are suppressed.
+The tool does **not** recognize your jersey, infer a rally boundary, or identify skills.
+Camera pans, cuts and sidelines can produce false positives. Quiet plays can be missed.
+Use the review to retain the whole play, and use your jersey number in the FieldLevel
+description when it makes identification easier.
+
+Optional detection settings: `--max-clips 24 --roi 0.08,0.15,0.93,0.92`.
+ROI coordinates are fractions of the frame: left, top, right, bottom.
+Run detect again in a new output directory rather than overwriting a review.
+
+Exports use H.264 MP4, preserve full framing with padding, omit source metadata and
+mute source audio by default. Add `--keep-audio` only if appropriate for sharing.
+Approved ranges must be non-overlapping, 1–45 seconds each, and at most 175 seconds
+total for headroom under FieldLevel's 3-minute cap. The output is checked against the
+size cap; no match is published by this tool. FieldLevel documents direct upload and
+YouTube/Hudl links, but this project does not assume an authorized upload API or
+automate a signed-in account. Never commit footage, review files, notes, or tokens.
+
+## Verification
+
+```sh
+python3 -m unittest -v
+```
+Tests generate synthetic footage, exercise the CLI and validate the output with FFprobe.
+They do not measure selection accuracy on real matches or upload to FieldLevel.
