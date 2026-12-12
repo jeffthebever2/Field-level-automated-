@@ -1,5 +1,7 @@
 # FieldLevel Automated · volleyball reel builder
 
+[![Tests](https://github.com/jeffthebever2/Field-level-automated-/actions/workflows/tests.yml/badge.svg)](https://github.com/jeffthebever2/Field-level-automated-/actions/workflows/tests.yml)
+
 A local-first tool that suggests clips from an owned or coach-authorized full match,
 lets you confirm your own plays, then cuts a recruiting reel. No accounts, uploads,
 API keys, or paid AI required. No video is included in this repository.
@@ -39,21 +41,23 @@ Frames are sampled at 4 fps and scored by local motion in the court crop.
 The detector groups sustained movement and bridges short gaps, then adds lead-in
 and follow-through near the quiet boundaries. It suppresses many whole-frame
 flashes and cuts and prevents overlapping suggestions. Extended motion is capped
-for review; manually check long rallies and trim any camera movement.
+at 34 seconds for review; manually check long rallies and trim any camera movement.
 The tool does **not** recognize your jersey, infer a rally boundary, or identify skills.
 Camera pans, cuts and sidelines can produce false positives. Quiet plays can be missed.
 Use the review to retain the whole play, and use your jersey number in the FieldLevel
 description when it makes identification easier.
 
-Optional detection settings: `--max-clips 24 --roi 0.08,0.15,0.93,0.92`.
+Optional detection settings: `--max-clips 24 --max-clip-seconds 40 --roi 0.08,0.15,0.93,0.92`.
 ROI coordinates are fractions of the frame: left, top, right, bottom.
+`--max-clip-seconds` (3–45, default 34) sets the longest suggestion, for long rallies.
 Run detect again in a new output directory rather than overwriting a review.
 
 Exports use H.264 MP4, preserve full framing with padding, omit source metadata and
-mute source audio by default. Add `--keep-audio` only if appropriate for sharing.
+mute source audio by default. Add `--keep-audio` only if appropriate for sharing; if the
+source has no sound, export warns and the reel stays silent.
 Approved ranges must be non-overlapping, 1–45 seconds each, and at most 175 seconds
-total for headroom under FieldLevel's 3-minute cap. The output is checked against the
-size cap; no match is published by this tool. FieldLevel documents direct upload and
+total for headroom under FieldLevel's limits ("3 minutes each, up to 600MB", per its
+upload instructions). The finished file is kept under 590 MB; no match is published by this tool. FieldLevel documents direct upload and
 YouTube/Hudl links, but this project does not assume an authorized upload API or
 automate a signed-in account. Never commit footage, review files, notes, or tokens.
 
@@ -86,3 +90,4 @@ the labeled set. Unmatched is **not** necessarily wrong if you didn't label
 every rally. This measures time coverage, not player identification or highlight quality.
 
 Run `node test_review.cjs` for a scripted review-handler test (Node 18+). This test uses a simulated DOM, not a browser.
+GitHub Actions runs both test suites on every push and pull request (Python 3.10 and 3.13 with FFmpeg).

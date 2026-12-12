@@ -1,243 +1,443 @@
 #!/usr/bin/env python3
 """Local volleyball highlight suggestions and reviewed MP4 exports."""
+from __future__ import annotations
+
 import argparse
 import csv
 import json
 import math
 from pathlib import Path
-import re
+import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 
-FPS = 4
-W, H = 96, 54
-MAX_REEL = 175
-MAX_BYTES = 590_000_000
-LABELS = ("Kill", "Block", "Set / Assist", "Serve", "Dig", "Other")
+# --- Motion sampling -------------------------------------------------------
+SAMPLE_FPS = 4                # frames analysed per second of video
+THUMB_W, THUMB_H = 96, 54     # frames are shrunk to this grayscale size first
+PIXEL_DELTA_CAP = 40          # clamp per-pixel change so a few hot pixels can't dominate
+CUT_PIXEL_DELTA = 28          # a pixel changing this much counts toward "whole frame changed"
+CUT_FRACTION = 0.65           # above this share of changed pixels, the frame is a cut or flash
+DEFAULT_ROI = (0.12, 0.18, 0.88, 0.94)  # left, top, right, bottom as fractions of the frame
 
-def run(args):
-    result = subprocess.run(args, capture_output=True, text=True)
+# --- Turning motion into suggested windows ---------------------------------
+SMOOTH_RADIUS = 2             # median over 2 samples each side
+FLOOR_PERCENTILE = 0.25       # "quiet" level of this match
+UPPER_PERCENTILE = 0.90       # "busy" level of this match
+MIN_SPREAD = 0.18             # avoid triggering on noise in very static footage
+ONSET_LEVEL = 0.46            # share of the quiet-to-busy spread that counts as strong motion
+RELEASE_LEVEL = 0.22          # share of the spread that still counts as the rally continuing
+BRIDGE_SECONDS = 2            # pauses shorter than this stay inside one rally
+MIN_STRONG_SECONDS = 1        # a rally needs at least this much strong motion
+LEAD_IN_SECONDS = 4           # added before the first movement (the serve)
+FOLLOW_THROUGH_SECONDS = 2    # added after the last movement
+PEAK_LEAD_SECONDS = 18        # when a 34 s window is capped, keep up to this much before its peak
+MIN_SUGGESTION_SECONDS = 3
+CONFIDENCE_CAP_SECONDS = 15   # longer runs don't rank higher just for being long
+DEFAULT_MAX_SUGGESTION_SECONDS = 34
+
+# --- Reel limits -----------------------------------------------------------
+# FieldLevel: "Your videos can be 3 minutes each, up to 600MB" (support article 811785).
+FIELDLEVEL_MAX_SECONDS = 180
+MAX_REEL_SECONDS = 175        # headroom under FieldLevel's 3 minutes
+MAX_REEL_BYTES = 590_000_000  # headroom under FieldLevel's 600MB
+MIN_CLIP_SECONDS = 1
+MAX_CLIP_SECONDS = 45
+LABELS = ("Kill", "Block", "Set / Assist", "Serve", "Dig", "Other")
+NOTE_LIMIT = 240
+
+REVIEW_VERSION = 1
+FFMPEG_MISSING = "{tool} was not found. Install FFmpeg and make sure ffmpeg and ffprobe are on your PATH."
+
+
+# --- Helpers ---------------------------------------------------------------
+def is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def to_seconds(value) -> float | None:
+    """A finite, non-negative number of seconds, or None."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def run(args: list[str]) -> str:
+    """Run an FFmpeg tool and return stdout, or raise ValueError with its error text."""
+    try:
+        result = subprocess.run(args, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise ValueError(FFMPEG_MISSING.format(tool=args[0])) from None
     if result.returncode:
-        raise ValueError(result.stderr.strip()[-1800:] or "Video processing failed.")
+        raise ValueError(result.stderr.strip()[-1800:] or f"{args[0]} failed.")
     return result.stdout
 
-def probe(path):
-    data = json.loads(run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)]))
-    if not any(s["codec_type"] == "video" for s in data["streams"]):
-        raise ValueError("Source has no video stream.")
-    length = float(data["format"]["duration"])
-    if not math.isfinite(length) or length <= 0:
-        raise ValueError("Source duration is invalid.")
-    return length, any(s["codec_type"] == "audio" for s in data["streams"])
 
-def motion(path, bounds):
-    x1,y1,x2,y2 = bounds
-    indexes = [y*W+x for y in range(int(y1*H), max(int(y1*H)+1,int(y2*H)))
-               for x in range(int(x1*W), max(int(x1*W)+1,int(x2*W)))]
-    size = W*H
-    with tempfile.TemporaryFile() as errors:
-        proc = subprocess.Popen(["ffmpeg","-nostdin","-hide_banner","-loglevel","error",
-                                 "-threads","2","-i",str(path),"-an","-sn","-dn",
-                                 "-filter_threads","1","-vf",f"fps={FPS},scale={W}:{H},format=gray",
-                                 "-f","rawvideo","-pix_fmt","gray","-"],stdout=subprocess.PIPE,stderr=errors)
-        scores, prev = [], None
+def probe(path: Path) -> tuple[float, bool]:
+    """Return (duration in seconds, has audio) for a video file."""
+    output = run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)])
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError:
+        raise ValueError(f"Could not read {path.name} with ffprobe.") from None
+    streams = data.get("streams") or []
+    video = [s for s in streams if s.get("codec_type") == "video"]
+    if not video:
+        raise ValueError(f"{path.name} has no video stream.")
+    duration = to_seconds((data.get("format") or {}).get("duration")) or to_seconds(video[0].get("duration"))
+    if not duration:
+        raise ValueError(f"Could not read the length of {path.name}. Re-save it as MP4 and try again.")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    return duration, has_audio
+
+
+def warn(message: str) -> None:
+    print(f"Warning: {message}", file=sys.stderr)
+
+
+# --- Detection -------------------------------------------------------------
+def roi_pixels(roi: tuple[float, float, float, float]) -> list[int]:
+    """Indexes of thumbnail pixels inside the court crop (at least one row and column)."""
+    left, top, right, bottom = roi
+    x0, y0 = int(left * THUMB_W), int(top * THUMB_H)
+    x1, y1 = max(x0 + 1, int(right * THUMB_W)), max(y0 + 1, int(bottom * THUMB_H))
+    return [y * THUMB_W + x for y in range(y0, y1) for x in range(x0, x1)]
+
+
+def frame_score(frame: bytes, previous: bytes, pixels: list[int]) -> float:
+    """Average clamped brightness change inside the crop; 0 for a cut or flash."""
+    changes = [abs(frame[i] - previous[i]) for i in pixels]
+    if sum(change >= CUT_PIXEL_DELTA for change in changes) / len(changes) > CUT_FRACTION:
+        return 0.0
+    return sum(min(change, PIXEL_DELTA_CAP) for change in changes) / len(changes)
+
+
+def motion(path: Path, roi: tuple[float, float, float, float]) -> list[float]:
+    """Score motion in the court crop for each sampled frame."""
+    pixels = roi_pixels(roi)
+    frame_size = THUMB_W * THUMB_H
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
+           "-i", str(path), "-an", "-sn", "-dn", "-filter_threads", "1",
+           "-vf", f"fps={SAMPLE_FPS},scale={THUMB_W}:{THUMB_H},format=gray",
+           "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+    scores: list[float] = []
+    with tempfile.TemporaryFile() as errors:  # a file, so a chatty stderr can't block the pipe
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+        except FileNotFoundError:
+            raise ValueError(FFMPEG_MISSING.format(tool="ffmpeg")) from None
+        previous = None
         with proc.stdout:
-            while frame := proc.stdout.read(size):
-                if len(frame) != size:
-                    break
-                if prev:
-                    differences = [abs(frame[i]-prev[i]) for i in indexes]
-                    # A large one-frame change across the crop is usually a cut or flash.
-                    if sum(d >= 28 for d in differences) / len(differences) > .65:
-                        scores.append(0)
-                    else:
-                        scores.append(sum(min(d,40) for d in differences)/len(differences))
-                else:
-                    scores.append(0)
-                prev = frame
+            while (frame := proc.stdout.read(frame_size)) and len(frame) == frame_size:
+                scores.append(frame_score(frame, previous, pixels) if previous else 0.0)
+                previous = frame
         if proc.wait():
             errors.seek(0)
-            raise ValueError(errors.read().decode(errors="replace")[-1800:] or "Could not decode source.")
+            message = errors.read().decode(errors="replace").strip()[-1800:]
+            raise ValueError(message or f"Could not decode {path.name}.")
     return scores
 
-def propose(scores, duration, max_clips):
-    """Find sustained rises, then extend toward quiet boundaries instead of fixed cuts."""
-    if len(scores) < FPS*3:
-        return []
-    smooth = [statistics.median(scores[max(0,i-2):i+3]) for i in range(len(scores))]
-    ordered = sorted(smooth)
-    floor = ordered[int(.25 * (len(ordered) - 1))]
-    upper = ordered[int(.90 * (len(ordered) - 1))]
-    spread = max(upper - floor, .18)
-    onset, release = floor + .46 * spread, floor + .22 * spread
+
+def find_runs(smooth: list[float], onset: float, release: float) -> list[tuple[int, int]]:
+    """Sample ranges that stay above `release`, bridging short pauses, with enough strong motion."""
+    bridge = SAMPLE_FPS * BRIDGE_SECONDS
     runs, start, last, strong = [], None, None, 0
-    # Bridge short pauses during a rally; require at least a second of strong motion.
-    for i,v in enumerate(smooth + [0] * (FPS * 2)):
-        if v >= release:
+    for i, value in enumerate(smooth + [0.0] * bridge):  # trailing quiet closes a final run
+        if value >= release:
             if start is None:
                 start = i
             last = i
-            strong += v >= onset
-        elif start is not None and i-last >= FPS*2:
-            if strong >= FPS:
-                runs.append((start,last))
-            start,last,strong = None,None,0
+            strong += value >= onset
+        elif start is not None and i - last >= bridge:
+            if strong >= SAMPLE_FPS * MIN_STRONG_SECONDS:
+                runs.append((start, last))
+            start, last, strong = None, None, 0
+    return runs
+
+
+def propose(scores: list[float], duration: float, max_clips: int,
+            max_seconds: float = DEFAULT_MAX_SUGGESTION_SECONDS) -> list[dict]:
+    """Find sustained rises in motion, pad them toward quiet boundaries, and keep the best."""
+    if len(scores) < SAMPLE_FPS * 3:
+        return []
+    smooth = [statistics.median(scores[max(0, i - SMOOTH_RADIUS):i + SMOOTH_RADIUS + 1])
+              for i in range(len(scores))]
+    ordered = sorted(smooth)
+    floor = ordered[int(FLOOR_PERCENTILE * (len(ordered) - 1))]
+    upper = ordered[int(UPPER_PERCENTILE * (len(ordered) - 1))]
+    spread = max(upper - floor, MIN_SPREAD)
+    runs = find_runs(smooth, floor + ONSET_LEVEL * spread, floor + RELEASE_LEVEL * spread)
+
     candidates = []
-    for a,b in runs:
-        peak = max(range(a,b+1),key=lambda i:smooth[i])
-        lo,hi=max(0,a/FPS-4),min(duration,(b+1)/FPS+2)
-        if hi-lo>34:
-            lo=max(lo,peak/FPS-18)
-            hi=min(hi,lo+34)
-        if hi-lo>=3:
-            confidence = min((b-a+1)/FPS,15)*(smooth[peak]-floor)
-            clip = dict(start=round(lo,2),end=round(hi,2),peak=round(peak/FPS,2),
-                        label="Other",note="",approved=False)
-            candidates.append((confidence,clip))
-    selected=[]
-    for _,c in sorted(candidates,key=lambda entry:(-entry[0],entry[1]["start"])):
-        if not any(c["start"] < p["end"] and c["end"] > p["start"] for p in selected):
-            selected.append(c)
+    for first, last in runs:
+        peak = max(range(first, last + 1), key=lambda i: smooth[i])
+        start = max(0.0, first / SAMPLE_FPS - LEAD_IN_SECONDS)
+        end = min(duration, (last + 1) / SAMPLE_FPS + FOLLOW_THROUGH_SECONDS)
+        if end - start > max_seconds:  # long stretch: keep a window around the busiest moment
+            lead = PEAK_LEAD_SECONDS * max_seconds / DEFAULT_MAX_SUGGESTION_SECONDS  # 18 s of 34 by default
+            start = max(start, peak / SAMPLE_FPS - lead)
+            end = min(end, start + max_seconds)
+        if end - start < MIN_SUGGESTION_SECONDS:
+            continue
+        confidence = min((last - first + 1) / SAMPLE_FPS, CONFIDENCE_CAP_SECONDS) * (smooth[peak] - floor)
+        clip = dict(start=round(start, 2), end=round(end, 2), peak=round(peak / SAMPLE_FPS, 2),
+                    label="Other", note="", approved=False)
+        candidates.append((confidence, clip))
+
+    selected: list[dict] = []
+    for _, clip in sorted(candidates, key=lambda entry: (-entry[0], entry[1]["start"])):
+        if not any(clip["start"] < kept["end"] and clip["end"] > kept["start"] for kept in selected):
+            selected.append(clip)
         if len(selected) == max_clips:
             break
-    return sorted(selected,key=lambda c:c["start"])
+    return sorted(selected, key=lambda clip: clip["start"])
 
-def benchmark(args, source):
-    """Compare suggestions with user-labeled full rallies, without uploading anything."""
-    duration,_ = probe(source)
-    with Path(args.labels).open(encoding="utf-8-sig",newline="") as f:
-        reader=csv.DictReader(f)
-        if reader.fieldnames is None or not {"start","end"}.issubset(reader.fieldnames):
+
+def detect(args, source: Path) -> None:
+    duration, _ = probe(source)
+    clips = propose(motion(source, args.roi), duration, args.max_clips, args.max_clip_seconds)
+    manifest = {
+        "version": REVIEW_VERSION,
+        "source": {"name": source.name, "bytes": source.stat().st_size, "duration": duration},
+        "limits": {"min_clip": MIN_CLIP_SECONDS, "max_clip": MAX_CLIP_SECONDS,
+                   "max_reel": MAX_REEL_SECONDS, "labels": list(LABELS)},
+        "clips": clips,
+    }
+    directory = Path(args.out).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    page = directory / "review.html"
+    if page.exists():
+        raise ValueError(f"{page} already exists. Use a new --out folder so an earlier review isn't lost.")
+    template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
+    embedded = json.dumps(manifest, ensure_ascii=True).replace("<", r"<")  # can't close the script tag
+    with page.open("x", encoding="utf-8") as f:
+        f.write(template.replace("__EMBED_MANIFEST__", embedded))
+    if clips:
+        print(f"{len(clips)} motion candidates. Open {page} and choose your original video.")
+    else:
+        print(f"No strong motion found. Open {page}, choose your original video and add clips by hand.")
+
+
+# --- Benchmark -------------------------------------------------------------
+def read_reference_rallies(path: str, duration: float) -> list[tuple[float, float]]:
+    with Path(path).open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames is None or not {"start", "end"}.issubset(reader.fieldnames):
             raise ValueError("The reference CSV needs start,end columns in seconds.")
-        refs=[(float(row["start"]),float(row["end"])) for row in reader]
-    if not refs or any(not (0<=a<b<=duration) for a,b in refs):
+        refs = []
+        for line, row in enumerate(reader, start=2):
+            start, end = to_seconds(row["start"]), to_seconds(row["end"])
+            if start is None or end is None:
+                raise ValueError(f"Line {line} of the reference CSV needs numeric start and end seconds.")
+            refs.append((start, end))
+    if not refs or any(not (0 <= a < b <= duration) for a, b in refs):
         raise ValueError("Reference rallies must be nonempty and inside the video.")
     refs.sort()
-    if any(a < previous[1] for previous,(a,_) in zip(refs,refs[1:])):
+    if any(start < previous_end for (_, previous_end), (start, _) in zip(refs, refs[1:], strict=False)):
         raise ValueError("Reference rallies must not overlap.")
-    candidates=propose(motion(source,args.roi),duration,args.max_clips)
-    print(json.dumps(compare_ranges(candidates,refs), indent=2))
+    return refs
 
-def compare_ranges(candidates,refs):
-    accepted=set()
-    results=[]
-    for a,b in refs:
-        fractions=[max(0,min(b,c["end"])-max(a,c["start"]))/(b-a) for c in candidates]
-        for i,coverage in enumerate(fractions):
-            if coverage>=.8:
-                accepted.add(i)
-        results.append(dict(start=a,end=b,coverage=round(max(fractions,default=0),3),
-                            covered_at_80_percent=max(fractions,default=0)>=.8))
-    return {"suggested":len(candidates),"references":len(refs),
-            "references_with_80_percent_coverage":sum(r["covered_at_80_percent"] for r in results),
-            "suggestions_without_labeled_match":len(candidates)-len(accepted),"rallies":results}
 
-def bounds_type(s):
+def compare_ranges(candidates: list[dict], refs: list[tuple[float, float]]) -> dict:
+    """Best single-suggestion coverage of each labeled rally, plus unmatched suggestions."""
+    matched = set()
+    rallies = []
+    for a, b in refs:
+        coverage = [max(0, min(b, c["end"]) - max(a, c["start"])) / (b - a) for c in candidates]
+        matched.update(i for i, share in enumerate(coverage) if share >= 0.8)
+        best = max(coverage, default=0)
+        rallies.append(dict(start=a, end=b, coverage=round(best, 3), covered_at_80_percent=best >= 0.8))
+    return {"suggested": len(candidates), "references": len(refs),
+            "references_with_80_percent_coverage": sum(r["covered_at_80_percent"] for r in rallies),
+            "suggestions_without_labeled_match": len(candidates) - len(matched), "rallies": rallies}
+
+
+def benchmark(args, source: Path) -> None:
+    """Compare suggestions with user-labeled full rallies, without uploading anything."""
+    duration, _ = probe(source)
+    refs = read_reference_rallies(args.labels, duration)
+    candidates = propose(motion(source, args.roi), duration, args.max_clips, args.max_clip_seconds)
+    print(json.dumps(compare_ranges(candidates, refs), indent=2))
+
+
+# --- Export ----------------------------------------------------------------
+def load_review(path: str) -> dict:
     try:
-        a,b,c,d = map(float,s.split(","))
-        if not (0 <= a < c <= 1 and 0 <= b < d <= 1):
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError(f"{Path(path).name} is not a valid review file. "
+                         "Download the review again from review.html.") from None
+
+
+def check_review_shape(manifest) -> None:
+    if not isinstance(manifest, dict) or manifest.get("version") != REVIEW_VERSION:
+        raise ValueError("Unrecognized review file format. Download the review again from review.html.")
+    source = manifest.get("source")
+    if not (isinstance(source, dict) and isinstance(source.get("name"), str)
+            and is_number(source.get("bytes")) and is_number(source.get("duration"))):
+        raise ValueError("The review file is missing its source video details. Download it again from review.html.")
+    clips = manifest.get("clips")
+    if not isinstance(clips, list) or not all(isinstance(c, dict) for c in clips):
+        raise ValueError("The review file's clip list is damaged. Download it again from review.html.")
+
+
+def approved_clips(manifest, source: Path, duration: float) -> list[tuple[float, float, str, str]]:
+    """Validated (start, end, label, note) for approved clips, in the reviewed order."""
+    check_review_shape(manifest)
+    expected = manifest["source"]
+    if (expected["name"] != source.name or expected["bytes"] != source.stat().st_size
+            or abs(expected["duration"] - duration) > 0.1):
+        raise ValueError(f"Choose the exact original video used for this review ({expected['name']}).")
+    out = []
+    for number, clip in enumerate(manifest["clips"], start=1):
+        if clip.get("approved") is not True:
+            continue
+        start, end = clip.get("start"), clip.get("end")
+        if not (is_number(start) and is_number(end) and 0 <= start < end <= duration + 0.005
+                and MIN_CLIP_SECONDS <= end - start <= MAX_CLIP_SECONDS):
+            raise ValueError(f"Clip {number}: approved ranges must be {MIN_CLIP_SECONDS}–{MAX_CLIP_SECONDS} "
+                             "seconds and within the source.")
+        label = clip.get("label")
+        if label not in LABELS:
+            raise ValueError(f"Clip {number}: unsupported play label. Use one of: {', '.join(LABELS)}.")
+        note = " ".join(str(clip.get("note", "")).split())[:NOTE_LIMIT]
+        out.append((start, end, label, note))
+    if not out:
+        raise ValueError("Approve at least one clip in the review page.")
+    ordered = sorted(out)
+    if any(start < previous[1] - 0.01 for previous, (start, *_) in zip(ordered, ordered[1:], strict=False)):
+        raise ValueError("Approved clips overlap. Trim or remove one in the review page.")
+    total = sum(end - start for start, end, _, _ in out)
+    if total > MAX_REEL_SECONDS:
+        raise ValueError(f"Keep the approved reel at or below {MAX_REEL_SECONDS} seconds "
+                         f"(currently {total:.1f}).")
+    return out
+
+
+def encode_segment(source: Path, start: float, end: float, with_audio: bool, segment: Path) -> None:
+    video_filter = ("scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                    "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30")
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2",
+           "-ss", str(start), "-i", str(source), "-t", str(end - start),
+           "-map", "0:v:0", "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
+           "-vf", video_filter, "-filter_threads", "1",
+           "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+           "-crf", "21", "-maxrate", "6500k", "-bufsize", "13000k"]
+    if with_audio:
+        cmd += ["-map", "0:a:0", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k"]
+    else:
+        cmd += ["-an"]
+    run(cmd + [str(segment)])
+
+
+def notes_text(clips: list[tuple[float, float, str, str]]) -> str:
+    lines = ["Category: Highlights", "", "Suggested title: Volleyball recruiting highlights", "",
+             "Source timestamps (review order):"]
+    lines += [f"{a:.2f}s–{b:.2f}s | {label}" + (f" | {note}" if note else "") for a, b, label, note in clips]
+    return "\n".join(lines) + "\n"
+
+
+def export(args, source: Path) -> None:
+    duration, has_audio = probe(source)
+    clips = approved_clips(load_review(args.review), source, duration)
+    out = Path(args.out).resolve()
+    if out.suffix.lower() != ".mp4":
+        raise ValueError("Output filename must end in .mp4.")
+    notes = out.with_suffix(".txt")
+    if out.exists() or notes.exists():
+        raise ValueError(f"{out.name} or {notes.name} already exists. Choose a new filename.")
+    if args.keep_audio and not has_audio:
+        warn(f"{source.name} has no audio track, so the reel will be silent.")
+    with_audio = args.keep_audio and has_audio
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".reel-") as folder:
+        work = Path(folder)
+        for i, (start, end, _, _) in enumerate(clips):
+            encode_segment(source, start, end, with_audio, work / f"{i:03}.mp4")
+        playlist = work / "concat.txt"
+        playlist.write_text("".join(f"file '{i:03}.mp4'\n" for i in range(len(clips))), encoding="utf-8")
+        staged = work / "reel.mp4"
+        run(["ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "1", "-i", str(playlist),
+             "-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(staged)])
+        final_duration, _ = probe(staged)
+        if final_duration > FIELDLEVEL_MAX_SECONDS:
+            raise ValueError(f"Finished reel is {final_duration:.1f}s, over FieldLevel's 3-minute limit.")
+        if staged.stat().st_size > MAX_REEL_BYTES:
+            raise ValueError("Finished reel is too close to FieldLevel's 600MB limit. Shorten it.")
+        staged_notes = work / "notes.txt"
+        staged_notes.write_text(notes_text(clips), encoding="utf-8")
+        if out.exists() or notes.exists():
+            raise ValueError(f"{out.name} or {notes.name} appeared while exporting. Choose a new filename.")
+        staged.replace(out)
+        shutil.move(str(staged_notes), notes)
+    print(f"Exported {out} ({final_duration:.1f}s). Nothing was uploaded. Notes: {notes}")
+
+
+# --- Command line ----------------------------------------------------------
+def roi_type(text: str) -> tuple[float, float, float, float]:
+    try:
+        left, top, right, bottom = map(float, text.split(","))
+        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
             raise ValueError()
     except ValueError:
         raise argparse.ArgumentTypeError("Use x1,y1,x2,y2 in normalized coordinates 0–1.") from None
-    return a,b,c,d
+    return left, top, right, bottom
 
-def detect(args, source):
-    duration,_ = probe(source)
-    clips = propose(motion(source,args.roi),duration,args.max_clips)
-    manifest = {"version":1,"source":{"name":source.name,"bytes":source.stat().st_size,"duration":duration},"clips":clips}
-    directory = Path(args.out).resolve()
-    directory.mkdir(parents=True,exist_ok=True)
-    html = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
-    embedded = json.dumps(manifest,ensure_ascii=True).replace("<",r"\u003c")
-    dest=directory/"review.html"
-    with dest.open("x", encoding="utf-8") as f:
-        f.write(html.replace("__EMBED_MANIFEST__",embedded))
-    print(f"{len(clips)} motion candidates. Open {dest} and choose your original video.")
 
-def approved_clips(manifest, source, duration):
-    if manifest.get("version") != 1:
-        raise ValueError("Unrecognized review file format.")
-    src=manifest["source"]
-    if src["name"]!=source.name or src["bytes"]!=source.stat().st_size or abs(src["duration"]-duration)>.1:
-        raise ValueError("Choose the exact original video used for this review.")
-    out=[]
-    for c in manifest["clips"]:
-        if c.get("approved") is not True:
-            continue
-        a,b=c["start"],c["end"]
-        if type(a) not in (int,float) or type(b) not in (int,float) or not (0<=a<b<=duration+.005 and 1<=b-a<=45):
-            raise ValueError("Approved ranges must be 1–45 seconds and within the source.")
-        label=c.get("label")
-        if label not in LABELS:
-            raise ValueError("Unsupported play label.")
-        out.append((a,b,label," ".join(str(c.get("note","")).split())[:240]))
-    if not out:
-        raise ValueError("Approve at least one clip in the review page.")
-    ordered=sorted(out)
-    if any(a < prev[1]-.01 for prev,(a,*_) in zip(ordered,ordered[1:])):
-        raise ValueError("Approved clips overlap. Trim or remove one in the review page.")
-    if sum(b-a for a,b,_,_ in out)>MAX_REEL:
-        raise ValueError(f"Keep the approved reel at or below {MAX_REEL} seconds.")
-    return out
+def add_detection_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--max-clips", type=int, choices=range(1, 61), default=18, metavar="1–60",
+                        help="Most suggestions to keep (default 18).")
+    parser.add_argument("--max-clip-seconds", type=int,
+                        choices=range(MIN_SUGGESTION_SECONDS, MAX_CLIP_SECONDS + 1),
+                        default=DEFAULT_MAX_SUGGESTION_SECONDS,
+                        metavar=f"{MIN_SUGGESTION_SECONDS}–{MAX_CLIP_SECONDS}",
+                        help=f"Longest suggestion in seconds (default {DEFAULT_MAX_SUGGESTION_SECONDS}).")
+    parser.add_argument("--roi", type=roi_type, default=DEFAULT_ROI,
+                        help="Court crop as normalized x1,y1,x2,y2 (default 0.12,0.18,0.88,0.94).")
 
-def export(args, source):
-    duration,audio = probe(source)
-    manifest=json.loads(Path(args.review).read_text(encoding="utf-8"))
-    clips=approved_clips(manifest,source,duration)
-    out=Path(args.out).resolve()
-    if out.suffix.lower()!=".mp4":
-        raise ValueError("Output filename must end in .mp4.")
-    notes=out.with_suffix(".txt")
-    if out.exists() or notes.exists():
-        raise ValueError("Output exists. Choose a new filename.")
-    out.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent,prefix=".reel-") as folder:
-        tmp=Path(folder)
-        for i,(a,b,_,_) in enumerate(clips):
-            segment=tmp/f"{i:03}.mp4"
-            cmd=["ffmpeg","-nostdin","-v","error","-threads","2","-ss",str(a),"-i",str(source),
-                 "-t",str(b-a),"-map","0:v:0","-map_metadata","-1","-map_chapters","-1","-sn","-dn",
-                 "-vf","scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
-                 "-filter_threads","1","-c:v","libx264","-threads","2","-preset","veryfast",
-                 "-pix_fmt","yuv420p","-crf","21","-maxrate","6500k","-bufsize","13000k"]
-            cmd+=["-map","0:a:0","-c:a","aac","-ar","48000","-ac","2","-b:a","128k"] if audio and args.keep_audio else ["-an"]
-            run(cmd+[str(segment)])
-        concat=tmp/"concat.txt"
-        concat.write_text("".join(f"file '{i:03}.mp4'\n" for i in range(len(clips))),encoding="utf-8")
-        staged=tmp/"reel.mp4"
-        run(["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",str(concat),"-c","copy",
-             "-map_metadata","-1","-map_chapters","-1","-movflags","+faststart",str(staged)])
-        final_duration,_=probe(staged)
-        if final_duration>180 or staged.stat().st_size>MAX_BYTES:
-            raise ValueError("Finished reel exceeds FieldLevel limits.")
-        staged.replace(out)
-    with notes.open("x",encoding="utf-8") as f:
-        f.write("Category: Highlights\n\nSuggested title: Volleyball recruiting highlights\n\n"
-                "Source timestamps (review order):\n")
-        for a,b,label,note in clips:
-            f.write(f"{a:.2f}s–{b:.2f}s | {label}"+(f" | {note}" if note else "")+"\n")
-    print(f"Exported {out} ({final_duration:.1f}s). Nothing was uploaded. Notes: {notes}")
 
-def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    sub=p.add_subparsers(dest="command",required=True)
-    d=sub.add_parser("detect"); d.add_argument("video"); d.add_argument("--out",default="review-output")
-    d.add_argument("--max-clips",type=int,choices=range(1,61),default=18,metavar="1–60")
-    d.add_argument("--roi",type=bounds_type,default=(.12,.18,.88,.94),help="Normalized x1,y1,x2,y2 court crop.")
-    b=sub.add_parser("benchmark"); b.add_argument("video"); b.add_argument("--labels",required=True)
-    b.add_argument("--max-clips",type=int,choices=range(1,61),default=18,metavar="1–60")
-    b.add_argument("--roi",type=bounds_type,default=(.12,.18,.88,.94))
-    e=sub.add_parser("export");e.add_argument("video");e.add_argument("--review",required=True)
-    e.add_argument("--out",default="fieldlevel-reel.mp4");e.add_argument("--keep-audio",action="store_true")
-    args=p.parse_args()
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    detect_cmd = commands.add_parser("detect", help="Suggest clips and write a review page.")
+    detect_cmd.add_argument("video")
+    detect_cmd.add_argument("--out", default="review-output", help="Folder for review.html.")
+    add_detection_options(detect_cmd)
+
+    bench_cmd = commands.add_parser("benchmark", help="Score suggestions against your rally times.")
+    bench_cmd.add_argument("video")
+    bench_cmd.add_argument("--labels", required=True, help="CSV with start,end seconds per rally.")
+    add_detection_options(bench_cmd)
+
+    export_cmd = commands.add_parser("export", help="Cut approved clips into one MP4.")
+    export_cmd.add_argument("video")
+    export_cmd.add_argument("--review", required=True, help="review.json downloaded from the review page.")
+    export_cmd.add_argument("--out", default="fieldlevel-reel.mp4")
+    export_cmd.add_argument("--keep-audio", action="store_true", help="Keep the source sound (muted by default).")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    commands = {"detect": detect, "export": export, "benchmark": benchmark}
     try:
-        source=Path(args.video).resolve(strict=True)
+        source = Path(args.video).resolve(strict=True)
         if not source.is_file():
             raise ValueError("Choose a local video file.")
-        {"detect":detect,"export":export,"benchmark":benchmark}[args.command](args,source)
-    except (OSError, ValueError, KeyError, TypeError) as err:
-        p.exit(2,f"Error: {err}\n")
+        commands[args.command](args, source)
+    except FileNotFoundError as err:
+        parser.exit(2, f"Error: file not found: {err.filename}\n")
+    except (OSError, ValueError) as err:
+        parser.exit(2, f"Error: {err}\n")
+    except KeyboardInterrupt:
+        parser.exit(130, "Stopped.\n")
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     main()

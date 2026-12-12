@@ -33,9 +33,12 @@
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const source=JSON.parse($("manifest").textContent).source;
-let clips=JSON.parse($("manifest").textContent).clips;
-const labels=["Kill","Block","Set / Assist","Serve","Dig","Other"];
+const manifest=JSON.parse($("manifest").textContent);
+const source=manifest.source;
+let clips=manifest.clips;
+// Limits come from reel.py so the page and the exporter always agree.
+const limits=Object.assign({min_clip:1,max_clip:45,max_reel:175,labels:["Kill","Block","Set / Assist","Serve","Dig","Other"]},manifest.limits||{});
+const labels=limits.labels,range=limits.min_clip+"–"+limits.max_clip+" seconds";
 const video=$("video"),status=$("status"),list=$("list");
 let url=null,stopAt=null;
 $("filename").textContent=source.name;
@@ -49,11 +52,11 @@ $("file").addEventListener("change",e=>{
 });
 video.addEventListener("error",()=>report("Your browser could not play this format. Convert the original to MP4, then run detect again on that file."));
 video.addEventListener("timeupdate",()=>{if(stopAt!==null&&video.currentTime>=stopAt){video.pause();stopAt=null}});
-const valid=c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end<=source.duration+.005&&c.end-c.start>=1&&c.end-c.start<=45;
+const valid=c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end<=source.duration+.005&&c.end-c.start>=limits.min_clip&&c.end-c.start<=limits.max_clip;
 function summary(){
  const chosen=clips.filter(c=>c.approved);
  const dur=chosen.reduce((n,c)=>n+(valid(c)?c.end-c.start:0),0);
- $("total").textContent=chosen.length+" approved · "+dur.toFixed(1)+" / 175 seconds";
+ $("total").textContent=chosen.length+" approved · "+dur.toFixed(1)+" / "+limits.max_reel+" seconds";
 }
 function el(tag,txt){const e=document.createElement(tag);if(txt)e.textContent=txt;return e}
 function button(txt,fn){const b=el("button",txt);b.type="button";b.addEventListener("click",fn);return b}
@@ -75,7 +78,7 @@ function render(focusIndex){list.replaceChildren();summary();
   const controls=el("div");controls.className="row";box.append(controls);
   controls.append(button("Preview",()=>{
     if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
-    if(!valid(c)){report("Set a valid clip of 1–45 seconds first.");return}
+    if(!valid(c)){report("Set a valid clip of "+range+" first.");return}
     stopAt=c.end;video.currentTime=c.start;video.play().catch(()=>report("Press Play on the video to preview."));
   }));
   for(const [key,label] of [["start","Set start here"],["end","Set end here"]]){
@@ -83,7 +86,7 @@ function render(focusIndex){list.replaceChildren();summary();
      if(!url||video.readyState<1){report("Load the original video first.");return}
      const t=Math.min(source.duration, Math.floor(video.currentTime*100)/100);
      const next={...c,[key]:t};
-     if(!valid(next)){report("That would make the clip invalid. Choose a range of 1–45 seconds.");return}
+     if(!valid(next)){report("That would make the clip invalid. Choose a range of "+range+".");return}
      times[key].value=t;times[key].oninput();
      report(label+" · "+t.toFixed(2)+"s");
    }));
@@ -98,8 +101,8 @@ function render(focusIndex){list.replaceChildren();summary();
 }
 $("add").onclick=()=>{
  if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
- const start=Math.max(0,video.currentTime-7),end=Math.min(source.duration,Math.max(start+1,video.currentTime+5));
- if(end-start<1){report("The source is too short to add this clip.");return}
+ const start=Math.max(0,video.currentTime-7),end=Math.min(source.duration,Math.max(start+limits.min_clip,video.currentTime+5));
+ if(end-start<limits.min_clip){report("The source is too short to add this clip.");return}
  clips.push({start:Math.round(start*100)/100,end:Math.floor(end*100)/100,label:"Other",note:"",approved:false});
  render(clips.length-1);
 };
@@ -115,10 +118,10 @@ $("load").onchange=async e=>{
  }catch{report("This is not a valid saved review for this video.");}finally{e.target.value=""}
 };
 $("save").onclick=()=>{
- if(clips.some(c=>!valid(c))){report("Fix or remove clip ranges outside the video or shorter than 1 or longer than 45 seconds.");return}
+ if(clips.some(c=>!valid(c))){report("Fix or remove clips outside the video or outside "+range+".");return}
  const sorted=clips.filter(c=>c.approved).sort((a,b)=>a.start-b.start);
  if(sorted.some((c,i)=>i&&c.start<sorted[i-1].end-.01)){report("Approved ranges overlap. Trim one before exporting.");return}
- if(sorted.reduce((n,c)=>n+c.end-c.start,0)>175){report("Reduce the approved reel to 175 seconds or less.");return}
+ if(sorted.reduce((n,c)=>n+c.end-c.start,0)>limits.max_reel){report("Reduce the approved reel to "+limits.max_reel+" seconds or less.");return}
  const blob=new Blob([JSON.stringify({version:1,source,clips},null,2)],{type:"application/json"});
  const link=el("a");link.href=URL.createObjectURL(blob);link.download="review.json";document.body.append(link);link.click();
  setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove()},500);

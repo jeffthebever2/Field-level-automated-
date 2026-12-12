@@ -54,6 +54,62 @@ class DetectionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"exact"):
                 reel.approved_clips(m,p,201)
 
+    def test_long_motion_is_capped_by_max_seconds(self):
+        scores=[0.0]*400
+        scores[40:220]=[3]*180  # a 45 s rally
+        default=reel.propose(scores,100,18)
+        short=reel.propose(scores,100,18,max_seconds=12)
+        self.assertEqual(len(default),1)
+        self.assertLessEqual(default[0]["end"]-default[0]["start"],34)
+        self.assertLessEqual(short[0]["end"]-short[0]["start"],12)
+
+    def test_damaged_review_files_give_clear_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"fake.mp4"
+            p.write_bytes(b"fake")
+            source={"name":p.name,"bytes":4,"duration":20}
+            for manifest,reason in [
+                ([],"Unrecognized"),
+                ({"version":2},"Unrecognized"),
+                ({"version":1,"clips":[]},"source video details"),
+                ({"version":1,"source":{"name":p.name,"bytes":"4","duration":20},"clips":[]},"source video details"),
+                ({"version":1,"source":source,"clips":"abc"},"clip list"),
+                ({"version":1,"source":source,"clips":[1,2]},"clip list"),
+                ({"version":1,"source":source,"clips":[{"start":"0","end":5,"approved":True,"label":"Kill"}]},"Clip 1"),
+                ({"version":1,"source":source,"clips":[{"start":0,"end":5,"approved":True,"label":"Ace"}]},"label"),
+                ({"version":1,"source":source,
+                  "clips":[{"start":True,"end":5,"approved":True,"label":"Kill"}]},"Clip 1"),
+            ]:
+                with self.subTest(reason=reason), self.assertRaisesRegex(ValueError,reason):
+                    reel.approved_clips(manifest,p,20)
+            bad=Path(d)/"review.json"
+            bad.write_text("{not json")
+            with self.assertRaisesRegex(ValueError,"not a valid review"):
+                reel.load_review(str(bad))
+
+    def test_reference_csv_reports_bad_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            labels=Path(d)/"rallies.csv"
+            labels.write_text("start,end\n0,5\n7,abc\n")
+            with self.assertRaisesRegex(ValueError,"Line 3"):
+                reel.read_reference_rallies(str(labels),60)
+            labels.write_text("start,end\n0,5\n4,9\n")
+            with self.assertRaisesRegex(ValueError,"overlap"):
+                reel.read_reference_rallies(str(labels),60)
+            labels.write_text("start,end\n0,5\n")
+            self.assertEqual(reel.read_reference_rallies(str(labels),60),[(0.0,5.0)])
+
+    def test_missing_ffmpeg_is_explained(self):
+        with tempfile.TemporaryDirectory() as d:
+            video=Path(d)/"match.mp4"
+            video.write_bytes(b"fake")
+            env={"PATH":d}
+            result=subprocess.run([sys.executable,str(Path(reel.__file__).resolve()),"detect",str(video),
+                                   "--out",str(Path(d)/"out")],capture_output=True,text=True,env=env)
+            self.assertEqual(result.returncode,2)
+            self.assertIn("Install FFmpeg",result.stderr)
+            self.assertNotIn("Traceback",result.stderr)
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"needs ffmpeg")
 class EndToEnd(unittest.TestCase):
     def test_detect_review_export_and_no_overwrite(self):
@@ -74,7 +130,8 @@ class EndToEnd(unittest.TestCase):
             html=(directory/"review.html").read_text()
             data=json.loads(re.search(r'<script id="manifest" type="application/json">(.*?)</script>',html).group(1))
             self.assertEqual(data["source"]["bytes"],source.stat().st_size)
-            labels=root/"rallies.csv"; labels.write_text("start,end\n6,9\n")
+            labels=root/"rallies.csv"
+            labels.write_text("start,end\n6,9\n")
             stats=subprocess.run(tool+["benchmark",str(source),"--labels",str(labels)],check=True,capture_output=True,text=True)
             self.assertEqual(json.loads(stats.stdout)["references_with_80_percent_coverage"],1)
             self.assertGreaterEqual(len(data["clips"]),1)
@@ -84,7 +141,8 @@ class EndToEnd(unittest.TestCase):
                 dict(start=10,end=13,approved=False,label="Other",note="Skip"),
                 dict(start=2,end=4,approved=True,label="Set / Assist",note="Second"),
             ]
-            review=root/"review.json"; review.write_text(json.dumps(data))
+            review=root/"review.json"
+            review.write_text(json.dumps(data))
             output=root/"share.mp4"
             export_cmd=tool+["export",str(source),"--review",str(review),"--out",str(output)]
             subprocess.run(export_cmd,check=True,capture_output=True)
@@ -99,6 +157,33 @@ class EndToEnd(unittest.TestCase):
             audible=root/"audible.mp4"
             subprocess.run(export_cmd[:-1]+[str(audible),"--keep-audio"],check=True,capture_output=True)
             self.assertTrue(reel.probe(audible)[1])
+            self.assertIn('"max_reel": 175',html)
+
+    def test_cli_errors_never_show_tracebacks(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            silent=root/"silent.mp4"
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=30:d=4",
+                            "-c:v","libx264","-threads","2",str(silent)],check=True,capture_output=True)
+            tool=[sys.executable,str(Path(reel.__file__).resolve())]
+            for content in ["[]","{bad json","{\"version\":1,\"clips\":[]}"]:
+                review=root/"review.json"
+                review.write_text(content)
+                result=subprocess.run(tool+["export",str(silent),"--review",str(review),"--out",str(root/"x.mp4")],
+                                      capture_output=True,text=True)
+                self.assertEqual(result.returncode,2,content)
+                self.assertTrue(result.stderr.startswith("Error: "),result.stderr)
+                self.assertNotIn("Traceback",result.stderr)
+            seconds,_=reel.probe(silent)
+            review=root/"review.json"
+            review.write_text(json.dumps({"version":1,"source":{"name":silent.name,"bytes":silent.stat().st_size,
+                "duration":seconds},"clips":[{"start":0,"end":2,"approved":True,"label":"Dig","note":""}]}))
+            result=subprocess.run(tool+["export",str(silent),"--review",str(review),"--out",str(root/"s.mp4"),
+                                        "--keep-audio"],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("no audio track",result.stderr)
+            self.assertFalse(reel.probe(root/"s.mp4")[1])
+            self.assertEqual([p.name for p in root.glob(".reel-*")],[])
 
 if __name__=="__main__":
     unittest.main()
