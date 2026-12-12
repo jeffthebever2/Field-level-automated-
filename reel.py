@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local volleyball highlight suggestions and reviewed MP4 exports."""
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -46,7 +47,12 @@ def motion(path, bounds):
                 if len(frame) != size:
                     break
                 if prev:
-                    scores.append(sum(min(abs(frame[i]-prev[i]),40) for i in indexes)/len(indexes))
+                    differences = [abs(frame[i]-prev[i]) for i in indexes]
+                    # A large one-frame change across the crop is usually a cut or flash.
+                    if sum(d >= 28 for d in differences) / len(differences) > .65:
+                        scores.append(0)
+                    else:
+                        scores.append(sum(min(d,40) for d in differences)/len(differences))
                 else:
                     scores.append(0)
                 prev = frame
@@ -56,23 +62,76 @@ def motion(path, bounds):
     return scores
 
 def propose(scores, duration, max_clips):
+    """Find sustained rises, then extend toward quiet boundaries instead of fixed cuts."""
     if len(scores) < FPS*3:
         return []
-    smooth = [sum(scores[max(0,i-4):i+5])/len(scores[max(0,i-4):i+5]) for i in range(len(scores))]
-    baseline = statistics.median(smooth)
-    mad = statistics.median(abs(v-baseline) for v in smooth)
-    threshold = max(.25, baseline + max(.12, 1.35*mad))
-    selected = []
-    for i in sorted(range(len(smooth)), key=lambda j:(-smooth[j],j)):
-        if smooth[i] < threshold or len(selected) == max_clips:
+    smooth = [statistics.median(scores[max(0,i-2):i+3]) for i in range(len(scores))]
+    ordered = sorted(smooth)
+    floor = ordered[int(.25 * (len(ordered) - 1))]
+    upper = ordered[int(.90 * (len(ordered) - 1))]
+    spread = max(upper - floor, .18)
+    onset, release = floor + .46 * spread, floor + .22 * spread
+    runs, start, last, strong = [], None, None, 0
+    # Bridge short pauses during a rally; require at least a second of strong motion.
+    for i,v in enumerate(smooth + [0] * (FPS * 2)):
+        if v >= release:
+            if start is None:
+                start = i
+            last = i
+            strong += v >= onset
+        elif start is not None and i-last >= FPS*2:
+            if strong >= FPS:
+                runs.append((start,last))
+            start,last,strong = None,None,0
+    candidates = []
+    for a,b in runs:
+        peak = max(range(a,b+1),key=lambda i:smooth[i])
+        lo,hi=max(0,a/FPS-4),min(duration,(b+1)/FPS+2)
+        if hi-lo>34:
+            lo=max(lo,peak/FPS-18)
+            hi=min(hi,lo+34)
+        if hi-lo>=3:
+            confidence = min((b-a+1)/FPS,15)*(smooth[peak]-floor)
+            clip = dict(start=round(lo,2),end=round(hi,2),peak=round(peak/FPS,2),
+                        label="Other",note="",approved=False)
+            candidates.append((confidence,clip))
+    selected=[]
+    for _,c in sorted(candidates,key=lambda entry:(-entry[0],entry[1]["start"])):
+        if not any(c["start"] < p["end"] and c["end"] > p["start"] for p in selected):
+            selected.append(c)
+        if len(selected) == max_clips:
             break
-        t = i/FPS
-        start, end = max(0,t-8), min(duration,t+5)
-        if end-start < 3 or any(start < c["end"]+1 and end > c["start"]-1 for c in selected):
-            continue
-        selected.append({"start":round(start,2),"end":round(end,2),"peak":round(t,2),
-                         "label":"Other","note":"","approved":False})
     return sorted(selected,key=lambda c:c["start"])
+
+def benchmark(args, source):
+    """Compare suggestions with user-labeled full rallies, without uploading anything."""
+    duration,_ = probe(source)
+    with Path(args.labels).open(encoding="utf-8-sig",newline="") as f:
+        reader=csv.DictReader(f)
+        if reader.fieldnames is None or not {"start","end"}.issubset(reader.fieldnames):
+            raise ValueError("The reference CSV needs start,end columns in seconds.")
+        refs=[(float(row["start"]),float(row["end"])) for row in reader]
+    if not refs or any(not (0<=a<b<=duration) for a,b in refs):
+        raise ValueError("Reference rallies must be nonempty and inside the video.")
+    refs.sort()
+    if any(a < previous[1] for previous,(a,_) in zip(refs,refs[1:])):
+        raise ValueError("Reference rallies must not overlap.")
+    candidates=propose(motion(source,args.roi),duration,args.max_clips)
+    print(json.dumps(compare_ranges(candidates,refs), indent=2))
+
+def compare_ranges(candidates,refs):
+    accepted=set()
+    results=[]
+    for a,b in refs:
+        fractions=[max(0,min(b,c["end"])-max(a,c["start"]))/(b-a) for c in candidates]
+        for i,coverage in enumerate(fractions):
+            if coverage>=.8:
+                accepted.add(i)
+        results.append(dict(start=a,end=b,coverage=round(max(fractions,default=0),3),
+                            covered_at_80_percent=max(fractions,default=0)>=.8))
+    return {"suggested":len(candidates),"references":len(refs),
+            "references_with_80_percent_coverage":sum(r["covered_at_80_percent"] for r in results),
+            "suggestions_without_labeled_match":len(candidates)-len(accepted),"rallies":results}
 
 def bounds_type(s):
     try:
@@ -166,6 +225,9 @@ def main():
     d=sub.add_parser("detect"); d.add_argument("video"); d.add_argument("--out",default="review-output")
     d.add_argument("--max-clips",type=int,choices=range(1,61),default=18,metavar="1–60")
     d.add_argument("--roi",type=bounds_type,default=(.12,.18,.88,.94),help="Normalized x1,y1,x2,y2 court crop.")
+    b=sub.add_parser("benchmark"); b.add_argument("video"); b.add_argument("--labels",required=True)
+    b.add_argument("--max-clips",type=int,choices=range(1,61),default=18,metavar="1–60")
+    b.add_argument("--roi",type=bounds_type,default=(.12,.18,.88,.94))
     e=sub.add_parser("export");e.add_argument("video");e.add_argument("--review",required=True)
     e.add_argument("--out",default="fieldlevel-reel.mp4");e.add_argument("--keep-audio",action="store_true")
     args=p.parse_args()
@@ -173,7 +235,7 @@ def main():
         source=Path(args.video).resolve(strict=True)
         if not source.is_file():
             raise ValueError("Choose a local video file.")
-        (detect if args.command=="detect" else export)(args,source)
+        {"detect":detect,"export":export,"benchmark":benchmark}[args.command](args,source)
     except (OSError, ValueError, KeyError, TypeError) as err:
         p.exit(2,f"Error: {err}\n")
 

@@ -1,0 +1,68 @@
+// Exercise the generated review's handlers with a small test DOM. No browser required.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+class Element {
+  constructor(tag) { this.tag=tag; this.children=[]; this.handlers={}; this.currentTime=0; this.readyState=1; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children=nodes; }
+  addEventListener(k,fn) { this.handlers[k]=fn; }
+  get valueAsNumber() { return this.value==="" ? NaN : Number(this.value); }
+  focus() {}
+  remove() {}
+  click() { return this.handlers.click?.() ?? this.onclick?.(); }
+  play() { this.playing=true; return Promise.resolve(); }
+  pause() { this.playing=false; }
+}
+async function main() {
+  const html=fs.readFileSync(path.join(__dirname,"review.html"),"utf8");
+  const source={name:"match.mp4",bytes:999,duration:60};
+  const clip=(start,end)=>({start,end,approved:false,label:"Other",note:""});
+  const elements=new Map(), get=id=>{
+    if(!elements.has(id))elements.set(id,new Element(id));
+    return elements.get(id);
+  };
+  get("manifest").textContent=JSON.stringify({version:1,source,clips:[clip(4,14),clip(24,34)]});
+  const body=new Element("body");
+  let downloaded;
+  const URL={createObjectURL(obj){if(obj instanceof Blob)downloaded=obj;return "blob:test"},revokeObjectURL(){}};
+  const document={getElementById:get,createElement:tag=>new Element(tag),body};
+  const script=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+  vm.runInNewContext(script,{document,URL,Blob,setTimeout:f=>f()});
+  const all=(e,tag)=>e.children.flatMap(c=>[...(c.tag===tag?[c]:[]),...all(c,tag)]);
+  const field=i=>all(get("list"),"fieldset")[i];
+  const btn=(i,label)=>all(field(i),"button").find(b=>b.textContent===label);
+  const include=i=>all(field(i),"input").find(e=>e.type==="checkbox");
+  get("file").handlers.change({target:{files:[{name:"wrong.mp4",size:999}]}});
+  assert.match(get("status").textContent,/exact source/);
+  get("file").handlers.change({target:{files:[{name:source.name,size:source.bytes}]}});
+  btn(0,"Preview").click();
+  assert.equal(get("video").currentTime,4);
+  assert.equal(get("video").playing,true);
+  get("video").currentTime=14;
+  get("video").handlers.timeupdate();
+  assert.equal(get("video").playing,false);
+  get("video").currentTime=6.24;
+  btn(0,"Set start here").click();
+  get("video").currentTime=12.75;
+  btn(0,"Set end here").click();
+  include(0).checked=true;
+  include(0).onchange();
+  btn(0,"Move down").click();
+  assert.equal(include(1).checked,true);
+  get("save").click();
+  const review=JSON.parse(await downloaded.text());
+  assert.equal(review.clips[0].approved,false);
+  assert.deepEqual([review.clips[1].start,review.clips[1].end],[6.24,12.75]);
+  btn(1,"Remove").click();
+  assert.equal(all(get("list"),"fieldset").length,1);
+  await get("load").onchange({target:{files:[downloaded]}});
+  assert.equal(include(1).checked,true);
+  get("video").currentTime=46;
+  get("add").click();
+  assert.equal(all(get("list"),"fieldset").length,3);
+  assert.equal(include(2).checked,false);
+  console.log("Review handlers: source validation, playback bounds, trimming, reorder, export, restore, and add passed.");
+}
+main().catch(e=>{console.error(e);process.exitCode=1});

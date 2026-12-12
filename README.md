@@ -18,7 +18,7 @@ python3 reel.py detect "match.mp4" --out review-output
 ```
 
 1. Open `review-output/review.html` in a browser and pick the same original MP4. It
-   stays on your machine. Preview suggestions, edit start/end seconds, label plays
+   stays on your machine. Preview suggestions, edit start/end seconds or use **Set start here** and **Set end here** at the playhead, label plays
    (e.g. Block, Kill, Set / Assist), approve only the plays that show you clearly,
    and use **Move up** to lead with your best play. Add any missed play at the
    playhead. Download a review JSON before closing; **Open saved review** restores it.
@@ -35,8 +35,11 @@ python3 reel.py export "match.mp4" --review "review.json" --out "recruiting-reel
 
 ## How suggestions work
 
-Frames are sampled at 4 fps and scored by local motion in the court crop. Peaks seed
-candidate windows with lead-in and follow-through; neighboring windows are suppressed.
+Frames are sampled at 4 fps and scored by local motion in the court crop.
+The detector groups sustained movement and bridges short gaps, then adds lead-in
+and follow-through near the quiet boundaries. It suppresses many whole-frame
+flashes and cuts and prevents overlapping suggestions. Extended motion is capped
+for review; manually check long rallies and trim any camera movement.
 The tool does **not** recognize your jersey, infer a rally boundary, or identify skills.
 Camera pans, cuts and sidelines can produce false positives. Quiet plays can be missed.
 Use the review to retain the whole play, and use your jersey number in the FieldLevel
@@ -61,3 +64,25 @@ python3 -m unittest -v
 ```
 Tests generate synthetic footage, exercise the CLI and validate the output with FFprobe.
 They do not measure selection accuracy on real matches or upload to FieldLevel.
+
+### Check how well it works on your match
+
+Make a private CSV of actual rally start/end times (seconds), including a few the
+clipper missed. Don't tune and report accuracy on the same match.
+
+```csv
+start,end
+42.2,51.7
+78,92.4
+```
+
+```sh
+python3 reel.py benchmark "match.mp4" --labels "rallies.csv"
+```
+
+It reports the best single suggestion's time coverage for each labeled rally,
+how many cover at least 80% of a reference, and how many suggestions don't match
+the labeled set. Unmatched is **not** necessarily wrong if you didn't label
+every rally. This measures time coverage, not player identification or highlight quality.
+
+Run `node test_review.cjs` for a scripted review-handler test (Node 18+). This test uses a simulated DOM, not a browser.

@@ -21,6 +21,22 @@ class DetectionTest(unittest.TestCase):
         self.assertTrue(all(not c["approved"] for c in results))
         self.assertLess(results[0]["end"],results[1]["start"])
 
+    def test_short_peak_ignored_and_pause_bridged(self):
+        scores=[0.0]*240
+        scores[12]=20
+        scores[80:88]=[2]*8
+        scores[92:104]=[3]*12
+        clips=reel.propose(scores,60,12)
+        self.assertEqual(len(clips),1)
+        self.assertLessEqual(clips[0]["start"],20)
+        self.assertGreaterEqual(clips[0]["end"],26)
+
+    def test_benchmark_requires_whole_window_not_just_overlap(self):
+        out=reel.compare_ranges([dict(start=9,end=20),dict(start=27,end=29)],[(10,20),(25,35)])
+        self.assertEqual(out["references_with_80_percent_coverage"],1)
+        self.assertEqual(out["suggestions_without_labeled_match"],1)
+        self.assertEqual([r["coverage"] for r in out["rallies"]],[1,.2])
+
     def test_rejects_no_approvals_wrong_source_overlap_and_over_budget(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"fake.mp4"
@@ -58,6 +74,9 @@ class EndToEnd(unittest.TestCase):
             html=(directory/"review.html").read_text()
             data=json.loads(re.search(r'<script id="manifest" type="application/json">(.*?)</script>',html).group(1))
             self.assertEqual(data["source"]["bytes"],source.stat().st_size)
+            labels=root/"rallies.csv"; labels.write_text("start,end\n6,9\n")
+            stats=subprocess.run(tool+["benchmark",str(source),"--labels",str(labels)],check=True,capture_output=True,text=True)
+            self.assertEqual(json.loads(stats.stdout)["references_with_80_percent_coverage"],1)
             self.assertGreaterEqual(len(data["clips"]),1)
             self.assertTrue(all(not c["approved"] for c in data["clips"]))
             data["clips"]=[

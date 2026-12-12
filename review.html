@@ -9,7 +9,7 @@
 </style>
 <main>
 <h1>Volleyball reel review</h1>
-<p>These are motion suggestions, not identified plays. Confirm it’s you, keep the full play in frame, and put your strongest clips first.</p>
+<p>These are likely rally windows, not identified plays. Confirm it’s you, keep the full play in frame, and put your strongest clips first.</p>
 <div class="layout">
 <section class="sticky" aria-label="Video preview">
 <label for="file">Choose the original video</label>
@@ -64,8 +64,9 @@ function render(focusIndex){list.replaceChildren();summary();
   const box=el("fieldset");box.className="clip";const legend=el("legend","Clip "+(i+1)+" · "+stamp(c.start));box.append(legend);
   const check=el("input");check.type="checkbox";check.checked=c.approved;check.onchange=()=>{c.approved=check.checked;summary()};field(box,"Include in reel",check);
   const row=el("div");row.className="row";box.append(row);
+  const times={};
   for(const [key,title] of [["start","Start (s)"],["end","End (s)"]]){
-   const input=el("input");input.type="number";input.min=0;input.max=source.duration;input.step=".01";input.value=c[key];
+   const input=el("input");input.type="number";input.min=0;input.max=source.duration;input.step=".01";input.value=c[key];times[key]=input;
    input.oninput=()=>{c[key]=input.valueAsNumber;if(Number.isFinite(c.start))legend.textContent="Clip "+(i+1)+" · "+stamp(c.start);summary()};
    field(row,title,input);
   }
@@ -77,6 +78,16 @@ function render(focusIndex){list.replaceChildren();summary();
     if(!valid(c)){report("Set a valid clip of 1–45 seconds first.");return}
     stopAt=c.end;video.currentTime=c.start;video.play().catch(()=>report("Press Play on the video to preview."));
   }));
+  for(const [key,label] of [["start","Set start here"],["end","Set end here"]]){
+   controls.append(button(label,()=>{
+     if(!url||video.readyState<1){report("Load the original video first.");return}
+     const t=Math.min(source.duration, Math.floor(video.currentTime*100)/100);
+     const next={...c,[key]:t};
+     if(!valid(next)){report("That would make the clip invalid. Choose a range of 1–45 seconds.");return}
+     times[key].value=t;times[key].oninput();
+     report(label+" · "+t.toFixed(2)+"s");
+   }));
+  }
   for(const [delta,label] of [[-1,"Move up"],[1,"Move down"]]){
    const b=button(label,()=>{[clips[i],clips[i+delta]]=[clips[i+delta],clips[i]];render(i+delta)});
    b.disabled=i+delta<0||i+delta>=clips.length;controls.append(b);
