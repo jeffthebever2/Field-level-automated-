@@ -9,8 +9,8 @@ API keys, or paid AI required. No video is included in this repository.
 Install Python 3.10+ and FFmpeg with ffprobe and libx264; both executables must be on
 your PATH. Use a fixed-camera sideline or endline MP4 if available. Use your original
 recording or [download your own upload from YouTube Studio](https://support.google.com/youtube/answer/56100).
-A YouTube URL alone is not a video input. For footage on someone else's channel, ask
-for a copy and permission to use it. If the camera moves a lot, expect to add clips
+For authorized public YouTube links, use the [queue below](#automatic-youtube-intake).
+For other footage, use an original you have permission to clip. If the camera moves a lot, expect to add clips
 manually. An approximate court crop excludes much of the crowd; adjust it if needed.
 
 ```sh
@@ -34,6 +34,32 @@ python3 reel.py export "match.mp4" --review "review.json" --out "recruiting-reel
    select the exported MP4 and categorize it as **Highlights**. The adjacent TXT lists
    play labels and source timestamps. Review the MP4 before posting. See
    [FieldLevel's upload instructions](https://support.fieldlevel.com/en/articles/811785-adding-video-to-an-athlete-s-profile).
+
+## Automatic YouTube intake
+
+Install a current [yt-dlp](https://github.com/yt-dlp/yt-dlp) and its documented
+YouTube dependencies alongside FFmpeg. Queue only public matches you have permission
+to download and reuse. Copying another match link into the queue does not require a
+manual export. Start one worker on a machine you can leave running:
+
+```sh
+python3 intake.py add --authorized "https://www.youtube.com/watch?v=VIDEO_ID"
+python3 intake.py worker --watch
+python3 intake.py status
+```
+
+The SQLite queue deduplicates watch and live URLs for the same video and survives
+restarts. It waits for a finished archive, retries transient failures with
+increasing delays, verifies duration and decodes frames near both ends before
+creating a review. For a scheduled service, invoke `worker` without `--watch`
+to process due jobs and exit. Results live in the private
+`~/.fieldlevel-intake/VIDEO_ID/result` directory. Open the review page shown by
+`status` and select the adjacent `match.mp4`. Do not put the queue directory
+on a public web server or in Git.
+
+This does not bypass sign-in, access restrictions or media denials. A job can
+fail without obtaining video. It also does not identify your jersey automatically
+or publish to a FieldLevel account. Only approve plays that show you clearly.
 
 ## How suggestions work
 
