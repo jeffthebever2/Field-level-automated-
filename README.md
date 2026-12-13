@@ -132,6 +132,29 @@ compares false candidates with promoting all candidates, and shows precision,
 recall and holds separately. Do not score unknowns as negatives or change the
 thresholds against the held-out match. An empty shortlist is not proof of accuracy.
 
+## Video verification before a review-only pilot
+
+Test an experimental ball track with a **watched**, independent anchor and a
+scene-specific corridor. Each observation is `[time_s, x, y]` in source pixels,
+or `[time_s, null, null]` for missing. The diagnostic stops the trace at a long
+gap, a jump, or a neighboring-court observation. It never gives credit for contact.
+
+```sh
+python3 video_verify.py track local-observations.json --size 1280 720 \
+  --anchor 10.2 640 300 --corridor 160 120 1130 660 --out local-track-audit.json
+python3 video_verify.py readiness independent-watches.json --out pilot-readiness.json
+```
+
+The readiness input is a list of held-out match objects with distinct
+`source_sha256`, `split: "holdout"`, and labeled, independently watched
+`examples` (see the synthetic schema in `test_video_verify.py`). A small or
+negative-only audit does not pass. The pilot requires distinct matches, real
+positives and negatives, no promoted wrong or unknown examples, and coverage of
+bench, wrong-player, partial-rally, unreadable-number, identity-switch, and
+wrong-court cases. The thresholds are release rules, not estimated guarantees,
+and passing still permits **only a review-only pilot**, not public posting.
+Keep observations, watch notes, and footage private.
+
 ## Verification
 
 ```sh
