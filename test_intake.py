@@ -23,6 +23,12 @@ class IntakeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 intake.video_id(bad)
 
+    def test_local_javascript_runtime_selection(self):
+        for installed, expected in (({"node"}, ["--js-runtimes","node"]),
+                                    ({"deno","node"}, []), (set(), [])):
+            with patch("intake.shutil.which", side_effect=lambda name: name if name in installed else None):
+                self.assertEqual(intake.youtube_runtime_flags(), expected)
+
     def test_queue_wait_retry_dedupe_lease_and_finish(self):
         with tempfile.TemporaryDirectory() as root:
             db = intake.open_queue(Path(root))
@@ -52,17 +58,22 @@ class IntakeTests(unittest.TestCase):
             source=p/"fixture.mp4"
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=320x180:r=12",
                             "-t","8","-c:v","libx264",str(source)],check=True)
-            downloader=p/"fake-dlp"
-            downloader.write_text(f"""#!{sys.executable}
-import sys, shutil
-if '--dump-single-json' in sys.argv: print({json.dumps(json.dumps({"id":VIDEO,"live_status":"was_live","duration":8}))})
-else: shutil.copyfile({str(source)!r}, sys.argv[sys.argv.index('-o')+1].replace('%(ext)s','mp4'))
-""")
-            downloader.chmod(0o700)
+            real_run=intake.run
+            def fake_download(cmd, timeout=120):
+                if cmd[0] != sys.executable or '--ignore-config' not in cmd:
+                    return real_run(cmd, timeout)
+                if '--dump-single-json' in cmd:
+                    return subprocess.CompletedProcess(cmd,0,json.dumps(
+                        {"id":VIDEO,"live_status":"was_live","duration":8}),"")
+                output=cmd[cmd.index('-o')+1].replace('%(ext)s','mp4')
+                shutil.copyfile(source,output)
+                return subprocess.CompletedProcess(cmd,0,"","")
             dest=p/"queue"
             prefix=[sys.executable,str(HERE/"intake.py"),"--root",str(dest)]
             subprocess.run(prefix+["add","--authorized",f"https://youtube.com/live/{VIDEO}"],check=True,capture_output=True)
-            subprocess.run(prefix+["worker","--yt-dlp",str(downloader)],check=True,capture_output=True)
+            args=prefix[1:]+["worker","--yt-dlp",sys.executable]
+            with patch.object(sys,"argv",args), patch("intake.run",side_effect=fake_download):
+                intake.main()
             status=subprocess.check_output(prefix+["status"],text=True)
             self.assertIn(" ready ",status)
             bundle=dest/VIDEO/"result"

@@ -118,6 +118,14 @@ def verify_file(path, expected):
             raise Issue("Downloaded video failed a frame decode check.")
 
 
+def youtube_runtime_flags():
+    # yt-dlp enables Deno by default, but Node needs explicit opt-in.
+    # Use only an already-installed local runtime; do not fetch plugins.
+    if not shutil.which("deno") and shutil.which("node"):
+        return ["--js-runtimes", "node"]
+    return []
+
+
 def process(root, vid, ytdlp):
     base = root / vid
     stage = base / "pending"
@@ -133,7 +141,7 @@ def process(root, vid, ytdlp):
         shutil.rmtree(stage)
     stage.mkdir(mode=0o700)
     common = [ytdlp, "--ignore-config", "--no-playlist", "--socket-timeout", "20",
-              "--retries", "1", "--fragment-retries", "2"]
+              "--retries", "1", "--fragment-retries", "2"] + youtube_runtime_flags()
     url = "https://www.youtube.com/watch?v=" + vid
     r = run(common+["--dump-single-json", "--skip-download", "--", url])
     if r.returncode:

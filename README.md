@@ -38,7 +38,9 @@ python3 reel.py export "match.mp4" --review "review.json" --out "recruiting-reel
 ## Automatic YouTube intake
 
 Install a current [yt-dlp](https://github.com/yt-dlp/yt-dlp) and its documented
-YouTube dependencies alongside FFmpeg. Queue only public matches you have permission
+YouTube dependencies alongside FFmpeg. Deno is picked by yt-dlp by default;
+intake explicitly enables an installed Node.js when Deno is absent.
+Queue only public matches you have permission
 to download and reuse. Copying another match link into the queue does not require a
 manual export. Start one worker on a machine you can leave running:
 
