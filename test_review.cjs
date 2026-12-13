@@ -48,6 +48,25 @@ async function main() {
   get("video").currentTime=14;
   get("video").handlers.timeupdate();
   assert.equal(get("video").playing,false);
+  // A second preview must wait for the new position to finish seeking.
+  get("video").seeking=true;
+  btn(1,"Preview").click();
+  assert.equal(get("video").playing,false);
+  get("video").handlers.timeupdate();
+  assert.equal(get("video").playing,false);
+  get("video").seeking=false;
+  get("video").handlers.seeked();
+  assert.equal(get("video").playing,true);
+  // Native scrubbing leaves bounded clip mode; it must not stop the full match.
+  get("video").currentTime=50;
+  get("video").handlers.seeking();
+  get("video").handlers.timeupdate();
+  assert.equal(get("video").playing,true);
+  btn(1,"Preview").click();
+  get("full").click();
+  get("video").currentTime=50;
+  get("video").handlers.timeupdate();
+  assert.equal(get("video").playing,true);
   get("video").currentTime=6.24;
   btn(0,"Set start here").click();
   get("video").currentTime=12.75;

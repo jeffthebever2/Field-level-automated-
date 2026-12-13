@@ -63,6 +63,21 @@ This does not bypass sign-in, access restrictions or media denials. A job can
 fail without obtaining video. It also does not identify your jersey automatically
 or publish to a FieldLevel account. Only approve plays that show you clearly.
 
+## Smooth clip playback
+
+If jumping around the full match is choppy, make local playback copies first:
+
+```sh
+python3 playback.py "match.mp4" --review "review-output/review.html" --out "local-playback"
+```
+
+Open `local-playback/watch.html` in Edge or Chrome. Each button plays a
+separate short MP4 with one-second keyframes, without seeking into the full
+match. The player has no network connection or upload action. These are just
+candidate previews; use the main review to trim, approve and export. In that
+review, **Play without clip limit** resumes normal playback from where you are.
+The original footage is never changed. Keep playback files private and out of Git.
+
 ## How suggestions work
 
 Frames are sampled at 4 fps and scored by local motion in the court crop.

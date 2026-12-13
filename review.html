@@ -16,7 +16,8 @@
 <input id="file" type="file" accept="video/*">
 <p id="filename"></p>
 <video id="video" controls playsinline preload="metadata"></video>
-<p><button id="add" type="button">Add clip at playhead</button>
+<p><button id="full" type="button">Play without clip limit</button>
+<button id="add" type="button">Add clip at playhead</button>
 <button id="loadButton" type="button">Open saved review</button>
 <input id="load" type="file" accept=".json,application/json" hidden></p>
 <p id="status" role="status" aria-live="polite"></p>
@@ -37,18 +38,42 @@ const source=JSON.parse($("manifest").textContent).source;
 let clips=JSON.parse($("manifest").textContent).clips;
 const labels=["Kill","Block","Set / Assist","Serve","Dig","Other"];
 const video=$("video"),status=$("status"),list=$("list");
-let url=null,stopAt=null;
+let url=null,preview=null;
 $("filename").textContent=source.name;
 const stamp=s=>Number.isFinite(s)?Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0"):"unset";
 const report=s=>{status.textContent=s};
 $("file").addEventListener("change",e=>{
  const f=e.target.files[0]; if(!f)return;
  if(f.name!==source.name||f.size!==source.bytes){e.target.value="";report("Choose the exact source file listed above.");return}
- if(url)URL.revokeObjectURL(url); url=URL.createObjectURL(f); video.src=url; stopAt=null;
- report("Original selected. Use Preview on a clip to check its timing.");
+ if(url)URL.revokeObjectURL(url); url=URL.createObjectURL(f); video.src=url; preview=null;
+ report("Original selected. Use Preview for one clip, or play without a clip limit.");
 });
 video.addEventListener("error",()=>report("Your browser could not play this format. Convert the original to MP4, then run detect again on that file."));
-video.addEventListener("timeupdate",()=>{if(stopAt!==null&&video.currentTime>=stopAt){video.pause();stopAt=null}});
+function playVideo(message){
+ video.play().catch(e=>{if(e.name!=="AbortError")report(message)});
+}
+function finishSeek(){
+ const p=preview;
+ if(!p||!p.pending||video.seeking||Math.abs(video.currentTime-p.start)>.25)return;
+ p.pending=false;
+ playVideo("Press Play on the video to preview.");
+}
+video.addEventListener("seeked",finishSeek);
+video.addEventListener("seeking",()=>{
+ if(preview&&(!preview.pending||Math.abs(video.currentTime-preview.start)>.25))preview=null;
+});
+video.addEventListener("timeupdate",()=>{
+ if(preview&&!preview.pending&&!video.seeking&&video.currentTime>=preview.end){
+  preview=null;
+  video.pause();
+ }
+});
+$("full").onclick=()=>{
+ if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
+ preview=null;
+ playVideo("Press Play on the video to continue.");
+ report("Playing without a clip limit.");
+};
 const valid=c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end<=source.duration+.005&&c.end-c.start>=1&&c.end-c.start<=45;
 function summary(){
  const chosen=clips.filter(c=>c.approved);
@@ -76,7 +101,10 @@ function render(focusIndex){list.replaceChildren();summary();
   controls.append(button("Preview",()=>{
     if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
     if(!valid(c)){report("Set a valid clip of 1–45 seconds first.");return}
-    stopAt=c.end;video.currentTime=c.start;video.play().catch(()=>report("Press Play on the video to preview."));
+    video.pause();
+    preview={start:c.start,end:c.end,pending:true};
+    if(video.seeking||Math.abs(video.currentTime-c.start)>.03)video.currentTime=c.start;
+    if(!video.seeking)finishSeek();
   }));
   for(const [key,label] of [["start","Set start here"],["end","Set end here"]]){
    controls.append(button(label,()=>{
