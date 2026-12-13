@@ -12,7 +12,9 @@ import confidence as g
 def case():
     return {"id":"sample","start":4,"end":16,
             "rally":{"phase":"live","key":"1:8-4","serve":5,"point":14,"score_steps":1,"bounds_source":"ball_and_score"},
-            "rotation":{"status":"on","covers_rally":True,"source":"substitution_log_aligned_to_video"},
+            "rotation":{"status":"on","covers_rally":True,"source":"substitution_log_aligned_to_video",
+                        "score_anchor":{"same_team_order":True,"log_set":1,"video_set":1,
+                                        "log_score":[8,4],"video_score":[8,4]}},
             "track":{"id":"p9","switched":False,"max_gap":.1,"on_court_at_action":True},
             "action":{"time":10,"track_id":"p9","kind":"block","confidence":.94,"sources":["pose_timing","ball_trajectory"]},
             "jersey_reads":[{"time":t,"track_id":"p9","team":"Home Club","number":4,"legible":True,"confidence":.92}
@@ -62,6 +64,25 @@ class GateTest(unittest.TestCase):
                 self.assertIn(reason,r["reasons"])
         for change in ({"start":6},{"end":13}):
             self.assertIn("clip_cuts_off_rally",self.report(case()|change)["reasons"])
+
+    def test_substitution_score_anchor_must_be_verified(self):
+        for values, reason in [
+                ({"video_score":[8,6]}, "substitution_score_conflicts_with_video"),
+                ({"video_set":2}, "substitution_score_conflicts_with_video"),
+                ({"same_team_order":False}, "substitution_score_alignment_unverified"),
+                ({"video_score":[True,4]}, "substitution_score_alignment_unverified"),
+                ({"log_score":None}, "substitution_score_alignment_unverified")]:
+            with self.subTest(values=values):
+                c=case()
+                c["rotation"]["score_anchor"].update(values)
+                result=self.report(c)
+                self.assertEqual(result["decision"],"hold")
+                self.assertIn(reason,result["reasons"])
+        c=case()
+        del c["rotation"]["score_anchor"]
+        self.assertIn("substitution_score_alignment_unverified",self.report(c)["reasons"])
+        c["rotation"]["source"]="human_lineup_review"
+        self.assertEqual(self.report(c)["decision"],"candidate_for_review")
 
     def test_identity_controls(self):
         for key, value in [("legible",False),("time",1),("confidence",.4)]:

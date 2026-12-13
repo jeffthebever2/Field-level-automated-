@@ -124,6 +124,16 @@ candidate supplies an ID, start/end seconds, and independent `rally`, `rotation`
 Missing fields may be omitted and will hold. Keep the files and real match labels out
 of Git. All clips on the optional shortlist still start unchecked.
 
+For log-based rotation, include a `rotation.score_anchor` with the set and score
+as seen in each source (`log_set`, `video_set`, `log_score`, `video_score`).
+Enter the two scores in the same team order and only then set
+`same_team_order: true`. Use a stable score at the claimed lineup landmark,
+not the moment of a score graphic animation. A missing or mismatched anchor
+holds the clip; never silently shift it to the nearest matching score.
+This comparison is a cross-check, not proof that the rotation covers a rally.
+For independently watched lineup evidence, use `human_lineup_review` instead.
+
+
 For the improvement loop, label a **separate held-out match** with
 `target_play` / `not_target_play` per candidate (same video `sha256`, under a
 `labels` map). Include bench time, opponent jersey collisions, substitutions,

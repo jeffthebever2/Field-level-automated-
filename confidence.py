@@ -40,6 +40,23 @@ def obj(value):
     return value if isinstance(value, dict) else {}
 
 
+def alignment_state(rotation):
+    """Compare same-team-order landmarks at the claimed alignment, not rally cuts."""
+    a = obj(rotation.get("score_anchor"))
+    log_set, video_set = a.get("log_set"), a.get("video_set")
+    log_score, video_score = a.get("log_score"), a.get("video_score")
+
+    def score_pair(value):
+        return (isinstance(value, list) and len(value) == 2
+                and all(type(x) is int and 0 <= x <= 99 for x in value))
+
+    if not (a.get("same_team_order") is True
+            and all(type(x) is int and 1 <= x <= 9 for x in (log_set, video_set))
+            and score_pair(log_score) and score_pair(video_score)):
+        return "unknown"
+    return "matched" if (log_set, log_score) == (video_set, video_score) else "conflict"
+
+
 def assess(c, team, number, duration):
     """Gates are independent. Reported detector scores are thresholds, not probabilities."""
     team = team_label(team)
@@ -76,6 +93,12 @@ def assess(c, team, number, duration):
     elif not (rotation.get("status") == "on" and rotation.get("covers_rally") is True
               and rotation.get("source") in ("substitution_log_aligned_to_video", "human_lineup_review")):
         hold.append("whole_rally_rotation_unknown")
+    elif rotation["source"] == "substitution_log_aligned_to_video" and (
+            alignment := alignment_state(rotation)) != "matched":
+        hold.append("substitution_score_conflicts_with_video" if alignment == "conflict"
+                    else "substitution_score_alignment_unverified")
+        if alignment == "conflict":
+            stages["rotation"] = "contradicted"
     else:
         stages["rotation"] = "supported"
 
