@@ -22,8 +22,12 @@ python3 reel.py detect "match.mp4" --out review-output
    (e.g. Block, Kill, Set / Assist), approve only the plays that show you clearly,
    and use **Move up** to lead with your best play. Add any missed play at the
    playhead. Use **Save draft** to keep unfinished edits, and **Open saved review** to resume.
-   Use **Download export plan** when at least one clip is approved. Unchecked clips
-   are not included in the export plan.
+   Play each bounded preview through before including it. Changing a boundary
+   or play label clears approval and removes the old evidence note. Review the
+   edited cut before including it again. Reordering and editing a personal note do not clear
+   approval. Old drafts without exact-cut approvals reopen unchecked.
+   Use **Download export plan** after approving at least one clip; unchecked
+   clips are not exported.
 2. Export the approved reel:
 
 ```sh

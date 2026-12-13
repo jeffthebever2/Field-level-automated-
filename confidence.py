@@ -213,7 +213,7 @@ def review_manifest(report, packet, source, duration):
     passed={r["id"] for r in report["results"] if r["decision"]=="candidate_for_review"}
     return {"version":1,"source":{"name":source.name,"bytes":source.stat().st_size,"duration":duration},
             "clips":[{"start":r["start"],"end":r["end"],"label":labels[r["action"]["kind"]],
-                      "note":"Evidence gate passed; review before approving.","approved":False}
+                      "note":"","evidence":True,"approved":False}
                      for r in packet["candidates"] if r["id"] in passed]}
 
 

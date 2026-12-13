@@ -34,8 +34,18 @@
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const source=JSON.parse($("manifest").textContent).source;
-let clips=JSON.parse($("manifest").textContent).clips;
+const manifest=JSON.parse($("manifest").textContent),source=manifest.source;
+const legacyEvidence="Evidence gate passed; review before approving.";
+const cut=c=>JSON.stringify([c.start,c.end,c.label]);
+function restoreClip(c){
+ const originalEvidence=c.note===legacyEvidence;
+ const next={...c,note:originalEvidence?"":c.note,evidence:c.evidence===true||originalEvidence};
+ next.approved=c.approved===true&&c.approvedCut===cut(next);
+ if(!next.approved)delete next.approvedCut;
+ return next;
+}
+let clips=manifest.clips.map(restoreClip);
+const watched=new WeakMap(), refreshApproval=new WeakMap();
 const labels=["Kill","Block","Set / Assist","Serve","Dig","Other"];
 const video=$("video"),status=$("status"),list=$("list");
 let url=null,preview=null;
@@ -62,12 +72,19 @@ video.addEventListener("seeked",finishSeek);
 video.addEventListener("seeking",()=>{
  if(preview&&(!preview.pending||Math.abs(video.currentTime-preview.start)>.25))preview=null;
 });
-video.addEventListener("timeupdate",()=>{
- if(preview&&!preview.pending&&!video.seeking&&video.currentTime>=preview.end){
-  preview=null;
-  video.pause();
+function completePreview(atEnd=false){
+ if(!preview||preview.pending||video.seeking||
+    video.currentTime<preview.end-(atEnd ? .08 : 0))return;
+ const p=preview;preview=null;
+ video.pause();
+ if(p.key===cut(p.clip)){
+  watched.set(p.clip,p.key);
+  refreshApproval.get(p.clip)?.();
+  report("Preview finished. Include the clip if this exact cut is right.");
  }
-});
+}
+video.addEventListener("timeupdate",()=>completePreview());
+video.addEventListener("ended",()=>completePreview(true));
 $("full").onclick=()=>{
  if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
  preview=null;
@@ -76,7 +93,7 @@ $("full").onclick=()=>{
 };
 const valid=c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end<=source.duration+.005&&c.end-c.start>=1&&c.end-c.start<=45;
 function summary(){
- const chosen=clips.filter(c=>c.approved);
+ const chosen=clips.filter(c=>c.approved&&c.approvedCut===cut(c));
  const dur=chosen.reduce((n,c)=>n+(valid(c)?c.end-c.start:0),0);
  $("total").textContent=chosen.length+" approved · "+dur.toFixed(1)+" / 175 seconds";
 }
@@ -87,33 +104,63 @@ function render(focusIndex){list.replaceChildren();summary();
  if(!clips.length)list.append(el("p","No strong motion peaks. Play the video and add your own clips."));
  clips.forEach((c,i)=>{
   const box=el("fieldset");box.className="clip";const legend=el("legend","Clip "+(i+1)+" · "+stamp(c.start));box.append(legend);
-  const check=el("input");check.type="checkbox";check.checked=c.approved;check.onchange=()=>{c.approved=check.checked;summary()};field(box,"Include in reel",check);
+  const check=el("input");check.type="checkbox";
+  const state=el("p");
+  const refresh=()=>{
+   check.checked=c.approved&&c.approvedCut===cut(c);
+   check.disabled=!check.checked&&watched.get(c)!==cut(c);
+   state.textContent=check.disabled?"Play this cut through before including it.":"";
+  };
+  refreshApproval.set(c,refresh);
+  check.onchange=()=>{
+   c.approved=check.checked&&watched.get(c)===cut(c);
+   if(c.approved)c.approvedCut=cut(c);else delete c.approvedCut;
+   refresh();summary();
+  };
+  field(box,"Include in reel",check);
+  box.append(state);
+  const evidence=el("p",c.evidence?"Suggested by the evidence gate. Confirm the player and action.":"");
+  box.append(evidence);
+  refresh();
+  const change=(key,value)=>{
+   if(c[key]===value)return false;
+   c[key]=value;
+   c.approved=false;delete c.approvedCut;
+   watched.delete(c);
+   if(preview?.clip===c){preview=null;video.pause();}
+   if(c.evidence){c.evidence=false;evidence.textContent="Cut or label changed. The previous evidence no longer applies.";}
+   legend.textContent="Clip "+(i+1)+" · "+stamp(c.start);
+   refresh();summary();
+   report("Clip changed. Play this cut through, then include it again.");
+   return true;
+  };
   const row=el("div");row.className="row";box.append(row);
   const times={};
   for(const [key,title] of [["start","Start (s)"],["end","End (s)"]]){
    const input=el("input");input.type="number";input.min=0;input.max=source.duration;input.step=".01";input.value=c[key]??"";times[key]=input;
-   input.oninput=()=>{c[key]=Number.isFinite(input.valueAsNumber)?input.valueAsNumber:null;legend.textContent="Clip "+(i+1)+" · "+stamp(c.start);summary()};
+   input.oninput=()=>change(key,Number.isFinite(input.valueAsNumber)?input.valueAsNumber:null);
    field(row,title,input);
   }
-  const select=el("select");labels.forEach(v=>{const o=el("option",v);o.value=v;select.append(o)});select.value=c.label;select.onchange=()=>c.label=select.value;field(row,"Play type",select);
+  const select=el("select");labels.forEach(v=>{const o=el("option",v);o.value=v;select.append(o)});select.value=c.label;select.onchange=()=>change("label",select.value);field(row,"Play type",select);
   const note=el("input");note.type="text";note.maxLength=240;note.value=c.note;note.oninput=()=>c.note=note.value;field(box,"Note (optional)",note);
   const controls=el("div");controls.className="row";box.append(controls);
-  controls.append(button("Preview",()=>{
+  const previewButton=button("Preview",()=>{
     if(!url||video.readyState<1){report("Choose your original video and wait for it to load.");return}
     if(!valid(c)){report("Set a valid clip of 1–45 seconds first.");return}
     video.pause();
-    preview={start:c.start,end:c.end,pending:true};
+    preview={clip:c,key:cut(c),start:c.start,end:c.end,pending:true};
     if(video.seeking||Math.abs(video.currentTime-c.start)>.03)video.currentTime=c.start;
     if(!video.seeking)finishSeek();
-  }));
+  });
+  controls.append(previewButton);
   for(const [key,label] of [["start","Set start here"],["end","Set end here"]]){
    controls.append(button(label,()=>{
      if(!url||video.readyState<1){report("Load the original video first.");return}
      const t=Math.min(source.duration, Math.floor(video.currentTime*100)/100);
      const next={...c,[key]:t};
      if(!valid(next)){report("That would make the clip invalid. Choose a range of 1–45 seconds.");return}
-     times[key].value=t;times[key].oninput();
-     report(label+" · "+t.toFixed(2)+"s");
+     times[key].value=t;
+     if(!change(key,t))report(label+" · "+t.toFixed(2)+"s (unchanged)");
    }));
   }
   for(const [delta,label] of [[-1,"Move up"],[1,"Move down"]]){
@@ -121,7 +168,7 @@ function render(focusIndex){list.replaceChildren();summary();
    b.disabled=i+delta<0||i+delta>=clips.length;controls.append(b);
   }
   controls.append(button("Remove",()=>{clips.splice(i,1);render(Math.min(i,clips.length-1));if(!clips.length)$("add").focus()}));
-  list.append(box); if(i===focusIndex)check.focus();
+  list.append(box); if(i===focusIndex)(check.disabled?previewButton:check).focus();
  });
 }
 $("add").onclick=()=>{
@@ -139,7 +186,10 @@ $("load").onchange=async e=>{
   if(data.version!==1||data.source.name!==source.name||data.source.bytes!==source.bytes||data.source.duration!==source.duration||
      !Array.isArray(data.clips)||data.clips.length>500||
      data.clips.some(c=>!c||!([c.start,c.end].every(t=>t===null||Number.isFinite(t)))||!labels.includes(c.label)||typeof c.note!=="string"||c.note.length>240||typeof c.approved!=="boolean"))throw Error();
-  clips=data.clips;render();report("Saved review restored.");
+  preview=null;
+  clips=data.clips.map(restoreClip);
+  const reset=data.clips.some((c,i)=>c.approved&&!clips[i].approved);
+  render();report(reset?"Draft restored. Older approvals need a fresh preview.":"Saved review restored.");
  }catch{report("This is not a valid saved review for this video.");}finally{e.target.value=""}
 };
 function download(name,items){
@@ -152,14 +202,14 @@ $("draft").onclick=()=>{
  report("Draft saved. Open it later with Open saved review.");
 };
 $("save").onclick=()=>{
- const chosen=clips.filter(c=>c.approved);
+ const chosen=clips.filter(c=>c.approved&&c.approvedCut===cut(c));
  if(!chosen.length){report("Include at least one clip to download an export plan, or save a draft.");return}
- const invalid=clips.findIndex(c=>c.approved&&!valid(c));
+ const invalid=clips.findIndex(c=>c.approved&&c.approvedCut===cut(c)&&!valid(c));
  if(invalid>=0){report("Fix the range for clip "+(invalid+1)+" before exporting.");return}
  const sorted=[...chosen].sort((a,b)=>a.start-b.start);
  if(sorted.some((c,i)=>i&&c.start<sorted[i-1].end-.01)){report("Approved ranges overlap. Trim one before exporting.");return}
  if(sorted.reduce((n,c)=>n+c.end-c.start,0)>175){report("Reduce the approved reel to 175 seconds or less.");return}
- download("review.json",chosen);
+ download("review.json",chosen.map(({start,end,label,note,approved})=>({start,end,label,note,approved})));
  report("Export plan downloaded. Run export to build your MP4.");
 };
 render();
