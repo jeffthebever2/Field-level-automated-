@@ -90,7 +90,7 @@ def track(samples, width, height, anchor, corridor, *, max_speed=1.5, max_gap=.1
 
 
 def readiness(watches):
-    """Use independently watched labels on held-out matches, not synthetic asserts."""
+    """Score watched examples; use retrieval_audit.py for end-to-end recall."""
     if not isinstance(watches,list):
         raise ValueError("Expected a list of held-out matches.")
     matches=set()
@@ -156,7 +156,7 @@ def readiness(watches):
     if recall is None or recall<.7: errors.append("target_recall_not_proven")
     if precision is None or precision<.95: errors.append("target_precision_not_proven")
     return {"policy":POLICY,"review_only_ready_for_pilot":not errors,"publishing":"disabled",
-            "matches":len(matches),"totals":dict(totals),"precision":precision,"recall":recall,
+            "scope":"watched_example_set","matches":len(matches),"totals":dict(totals),"precision":precision,"recall":recall,
             "missing_hard_cases":missing,"blockers":errors}
 
 

@@ -139,7 +139,8 @@ For the improvement loop, label a **separate held-out match** with
 `labels` map). Include bench time, opponent jersey collisions, substitutions,
 unreadable digits, tracker swaps, partial rallies, and real positives. The report
 compares false candidates with promoting all candidates, and shows precision,
-recall and holds separately. Do not score unknowns as negatives or change the
+recall **among labeled proposals**, and holds separately. This does not count
+plays that the detector never proposed. Do not score unknowns as negatives or change the
 thresholds against the held-out match. An empty shortlist is not proof of accuracy.
 
 ## Video verification before a review-only pilot
@@ -164,6 +165,41 @@ bench, wrong-player, partial-rally, unreadable-number, identity-switch, and
 wrong-court cases. The thresholds are release rules, not estimated guarantees,
 and passing still permits **only a review-only pilot**, not public posting.
 Keep observations, watch notes, and footage private.
+
+
+### End-to-end recall: count clips that were never proposed
+
+Before opening detector output, independently watch a continuous slice of a
+different match. Log all complete rallies from serve to outcome, including
+rallies without the target player and those too unclear to label. Record the
+SHA-256 of this manifest before opening suggestions, using the history of
+the review to establish the order; a checksum alone does not establish it.
+Use a stable match ID rather than treating a re-encode as another game.
+
+```sh
+python3 retrieval_audit.py watched.json proposals.json \
+  --frozen-sha256 "$FROZEN_SHA256" --out retrieval-report.json
+```
+
+Both inputs are JSON arrays. Each watched slice has `slice_id`, `match_id`,
+`source_sha256`, `start`, `end`, `coverage: "continuous_before_proposals"`,
+and `rallies` with `start`, `end`, and `truth` (`target_play`,
+`not_target_play`, or `unknown`). Use absolute source seconds. Choose slice
+boundaries with room for preview padding. For **each** slice, provide its
+`slice_id`, the same `source_sha256`, and all overlapping `proposals` from
+before the confidence gate, including the held and rejected ones. Use an
+explicit empty array if none were generated. Each proposal needs `id`,
+`start`, `end`, and `decision` (`candidate_for_review`, `hold`, or `reject`).
+Independently watch each promoted preview and add its `watched_verdict`:
+`target_confirmed`, `wrong_player`, `not_target_play`, or `unverified`.
+
+The report separates never proposed, incomplete, held/rejected and promoted
+but unverified. It credits at most one full, watched preview per true target
+rally. One of two target rallies found is 50% end-to-end recall even if the
+conditional gate score is 100%. This is a rally metric, not a count of every
+ball contact or proof that unknown rallies were clean. Keep separately
+selected stress cases outside this recall denominator; run both the pilot
+readiness check and this audit before drawing a real-match conclusion.
 
 ## Verification
 

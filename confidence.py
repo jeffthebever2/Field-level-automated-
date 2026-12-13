@@ -200,7 +200,7 @@ def benchmark(report, labels):
     positives = sum(x=="target_play" for x in labels.values())
     tp = sum(x=="target_play" and d[k]=="candidate_for_review" for k,x in labels.items())
     fp = sum(x=="not_target_play" and d[k]=="candidate_for_review" for k,x in labels.items())
-    return {"labeled":len(labels),"true_candidates":tp,"false_candidates":fp,
+    return {"scope":"labeled_proposals_only","labeled":len(labels),"true_candidates":tp,"false_candidates":fp,
             "held":sum(x=="hold" for x in d.values()),"positive_cases":positives,
             "precision":tp/(tp+fp) if tp+fp else None,
             "recall":tp/positives if positives else None,
