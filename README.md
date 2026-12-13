@@ -102,6 +102,36 @@ size cap; no match is published by this tool. FieldLevel documents direct upload
 YouTube/Hudl links, but this project does not assume an authorized upload API or
 automate a signed-in account. Never commit footage, review files, notes, or tokens.
 
+## Confidence gate for player highlights
+
+The motion previews above are **not** recruiting highlights. The optional evidence
+gate creates a narrower review only when the input includes a whole real rally,
+on-court rotation, a continuous on-court track, legible team/number observations
+on both sides of the action, and separate evidence of the player's contact.
+Bench footage, non-play and cut-off rallies reject. Missing or conflicting signals
+hold, even when individual models give high scores. No percentage is presented as a
+calibrated likelihood, and passing the gate does not approve or post a clip.
+
+```sh
+python3 confidence.py match.mp4 --team "Your Club" --number 4   --evidence private-evidence.json --out confidence-report.json   --review-html shortlist.html --labels private-holdout-labels.json
+```
+
+Evidence is an optional local input, not automatically extracted by the motion tool.
+It has schema 1, the exact video's `sha256`, and a list of `candidates`. Each
+candidate supplies an ID, start/end seconds, and independent `rally`, `rotation`,
+`track`, `action`, and `jersey_reads` records (see the synthetic example in
+`test_confidence.py`). Do not generate invented values to force a pass.
+Missing fields may be omitted and will hold. Keep the files and real match labels out
+of Git. All clips on the optional shortlist still start unchecked.
+
+For the improvement loop, label a **separate held-out match** with
+`target_play` / `not_target_play` per candidate (same video `sha256`, under a
+`labels` map). Include bench time, opponent jersey collisions, substitutions,
+unreadable digits, tracker swaps, partial rallies, and real positives. The report
+compares false candidates with promoting all candidates, and shows precision,
+recall and holds separately. Do not score unknowns as negatives or change the
+thresholds against the held-out match. An empty shortlist is not proof of accuracy.
+
 ## Verification
 
 ```sh
